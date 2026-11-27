@@ -1,42 +1,54 @@
 # Vinotrack — Architecture
 
+Spec canónica: `spec técnica.md` (este doc es solo el resumen visual).
+
 ```
-Producer / Supplier / Auditor          Consumer
-        │                                  │
-        ▼                                  ▼
-┌─────────────────────┐          ┌──────────────────┐
-│  Frontend           │          │  Public QR page  │
-│  (dashboard + sign) │          │  /b/:id          │
-└─────────┬───────────┘          └────────┬─────────┘
-          │                               │
-          └───────────┬───────────────────┘
+Bodega / Finca / Lab / Auditor                Consumidor
+        │                                       │
+        ▼                                       ▼
+┌──────────────────┐                  ┌──────────────────┐
+│ frontend panel   │                  │ frontend pública │
+│ (React+Vite)     │                  │ /l/:lot /v/:code │
+└────────┬─────────┘                  └────────┬─────────┘
+         └──────────────┬───────────────────────┘
+                        ▼
+             ┌──────────────────┐   ┌──────────┐   ┌─────┐
+             │ backend Express  │──▶│ SQLite → │   │ S3  │
+             │ hash, Merkle, QR │   │ Postgres │   │PDFs │
+             └────────┬─────────┘   └──────────┘   └─────┘
+                      │ stellar-sdk — fee-bump patrocinado
                       ▼
-           ┌──────────────────┐
-           │  Backend API     │  metadata, e-label, VI-1, QR
-           └────────┬─────────┘
-                    │  hashes + attestations
-                    ▼
-           ┌──────────────────┐
-           │  Soroban contract│  batch registry, signatures
-           │  (Stellar)       │
-           └──────────────────┘
+             ┌──────────────────┐
+             │ Soroban contract │  batch_registry (Rust)
+             │ hashes+Merkle+   │  register_actor, register_batch,
+             │ firmas+estados   │  add_event, attest, revoke
+             └──────────────────┘
 ```
 
-Principle: **hash on-chain, data off-chain.** The contract stores batch state,
-actor attestations and a hash of the metadata document. The backend stores the
-full metadata (e-label, VI-1) so anyone can re-hash and verify integrity.
+## Principios
 
-Every record carries a **verification level (1–4)**: self-declared → documented
-→ supplier-signed → third-party certified. The UI shows how much of the chain
-is backed, not a binary "verified/not verified".
+- **Hash on-chain, datos off-chain**: Stellar guarda `sha256(payload)`, raíz
+  Merkle, estados y firmas. La DB guarda el documento completo.
+- **Tres niveles de producto**: catálogo (cepa/SKU) → lotes
+  (cosecha → vino → **embotellado**) → unidades (botellas con código único).
+  El lote de embotellado es el que vale para la etiqueta y la UE.
+- **Nivel de verificación por dato (1–4)**: autodeclarado → documentado →
+  firmado por proveedor → certificado por tercero.
+- **Códigos por botella → Merkle**: una sola raíz on-chain prueba N botellas.
+  Los códigos nacen `generated` y no valen hasta el cierre del lote.
+- **Cuentas custodiadas + fee-bump**: nadie maneja XLM.
+- **E-label aislado**: sin marketing ni tracking; escaneos por endpoint aparte.
 
-Actors sign with their own Stellar accounts; network fees are sponsored
-(fee-bump) so no one needs to hold crypto.
+## Estados (spec §3)
 
-Directories:
+- Lote: `draft → bottling → closed → anchored → exported` (o `recalled`)
+- Unidad: `generated → active → scanned → opened` (o `voided`, `suspicious`)
+- Documento/evento: `uploaded → signed → anchored` (o `revoked`)
 
-- `contracts/` — Soroban smart contracts (Rust)
-- `backend/`   — API service + metadata store
-- `frontend/`  — producer dashboard + consumer QR pages
-- `docs/`      — architecture, tasks, compliance notes
-- `assets/`    — logos, QR templates, label assets
+## Estructura
+
+- `contracts/batch_registry/` — contrato Soroban (Rust)
+- `backend/` — Express+TS: rutas (spec §6), Merkle, códigos, e-label, QR
+- `frontend/` — panel bodega + portal de firma + página pública QR
+- `docs/` — este archivo, TASKS.md
+- `assets/` — logos y plantillas QR

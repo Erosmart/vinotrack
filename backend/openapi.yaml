@@ -1,0 +1,104 @@
+openapi: 3.0.3
+info:
+  title: Vinotrack API
+  version: 0.1.0
+  description: Catálogo, lotes (cosecha→vino→embotellado), unidades, eventos, e-label UE, QR y verificación Stellar. Spec canónica: /spec técnica.md §6.
+paths:
+  # --- catálogo y actores ---
+  /wineries:
+    post: { summary: Alta de bodega (+ cuenta Stellar custodiada), responses: { "201": { description: Created } } }
+  /actors:
+    post: { summary: Alta de finca/proveedor/lab/auditor/importador, responses: { "201": { description: Created } } }
+  /cepas:
+    get: { summary: Catálogo cerrado de varietales, responses: { "200": { description: Lista } } }
+  /products:
+    post: { summary: SKU — cepas, formato, IG, plantilla e-label, responses: { "201": { description: Created } } }
+
+  # --- pipeline de lotes ---
+  /harvest-lots:
+    post: { summary: Entrega de uva (finca, cepa, kg, fecha, Brix), responses: { "201": { description: Created } } }
+  /wine-lots:
+    post: { summary: Lote de vino: mezcla de cosechas con % + insumos, responses: { "201": { description: Created } } }
+  /wine-lots/{id}/analysis:
+    post:
+      summary: Análisis lab/INV — doc_hash del PDF → add_event on-chain
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "201": { description: Created } }
+  /bottling-lots:
+    post: { summary: Crear lote de embotellado L-AAAA-NNNN, responses: { "201": { description: Created } } }
+  /bottling-lots/{id}:
+    get:
+      summary: Vista completa — cosechas, eventos, docs, niveles
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Bottling lot view } }
+  /bottling-lots/{id}/codes:
+    post:
+      summary: Generar códigos únicos aleatorios (qty + 2% margen)
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Codes generated } }
+  /bottling-lots/{id}/close:
+    post:
+      summary: Cierre — cantidad real, activa códigos usados, anula sobrantes
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Closed } }
+  /bottling-lots/{id}/anchor:
+    post:
+      summary: data_hash + merkle_root → register_batch on-chain
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: "{ txHash }" } }
+  /bottling-lots/{id}/elabel:
+    get:
+      summary: e-label UE (ingredientes, nutrición/100 ml, alérgenos)
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: E-label } }
+  /bottling-lots/{id}/qr:
+    get:
+      summary: QR por lote o mapa de códigos por botella
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: QR payload } }
+  /bottling-lots/{id}/qr.pdf:
+    get:
+      summary: Hoja imprimible de etiquetas/stickers
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: PDF } }
+  /bottling-lots/{id}/codes.csv:
+    get:
+      summary: Export para imprenta de datos variables
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: CSV } }
+
+  # --- eventos y firmas ---
+  /events:
+    post: { summary: Evento de cadena (apunta al lote), responses: { "201": { description: Created } } }
+  /events/{id}/attest:
+    post:
+      summary: Tx firmada por tercero → sube nivel de verificación
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Attested } }
+  /events/{id}/revoke:
+    post:
+      summary: Anula certificado o retira el lote
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Revoked } }
+
+  # --- públicas (sin tracking) ---
+  /l/{lot}:
+    get:
+      summary: Página pública por lote (opción A)
+      parameters: [ { name: lot, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Public lot data } }
+  /v/{code}:
+    get:
+      summary: Página pública por botella + prueba Merkle (opción B)
+      parameters: [ { name: code, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: Public unit data } }
+  /v/{code}/verify:
+    get:
+      summary: Re-hash + prueba Merkle vs raíz on-chain
+      parameters: [ { name: code, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: "{ verified, txUrl }" } }
+  /v/{code}/scan:
+    post:
+      summary: Evento de escaneo (país aprox, device) — anti-clone
+      parameters: [ { name: code, in: path, required: true, schema: { type: string } } ]
+      responses: { "204": { description: Recorded } }
