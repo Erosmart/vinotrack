@@ -1,50 +1,79 @@
 # Vinotrack — Task Breakdown
 
-Work is organized into 3 groups. Each group can be developed in parallel; they
-meet at the API / contract boundaries described in `docs/ARCHITECTURE.md`.
+Based on `VinoTraza – Trazabilidad verificable de vinos sobre Stellar.md`.
+Work is split into 3 groups that can be developed in parallel; they meet at
+the API / contract boundaries described in `docs/ARCHITECTURE.md`.
 
-## Group 1 — Smart Contracts (Stellar / Soroban)
+MVP scope (per spec "Próximos pasos"): carga de lotes, etiqueta electrónica
+UE, QR por lote y anclaje de hashes en Stellar.
 
-On-chain batch registry and multi-actor signature verification.
+## Group 1 — Blockchain Layer (Stellar / Soroban)
 
-- [ ] Scaffold Soroban contract crate (`contracts/batch_registry`) with `soroban-sdk`
-- [ ] Data model: `Batch { id, product_type (Wine | OliveOil), producer, metadata_hash, state }`
-- [ ] `register_batch(producer, metadata_hash)` — creates batch, emits event
-- [ ] `attest(batch_id, actor_role, signature_payload)` — producer / supplier / auditor sign-offs
-- [ ] Role-based access: only registered actors can attest per stage
-- [ ] Batch lifecycle states: `Created -> InTransit -> Bottled/Packed -> Exported -> Delivered`
-- [ ] Read endpoints: `get_batch(id)`, `get_attestations(id)`
-- [ ] Unit tests (Soroban test utils) + integration test on Futurenet/Testnet
-- [ ] Deploy script + contract ID recorded in `contracts/DEPLOYMENTS.md`
+Hash anchoring and multi-actor attestations. Chain stores **hashes + state +
+signatures only** — never commercial data.
+
+- [ ] Scaffold Soroban contract crate (`contracts/batch_registry`, `soroban-sdk`)
+- [ ] Data model: `Batch { id, producer, metadata_hash, state }`,
+      `Record { batch_id, kind, payload_hash, attestations[], level }`
+- [ ] `register_batch(producer, metadata_hash)` — create batch, emit event
+- [ ] `anchor_record(batch_id, payload_hash)` — hash-anchor any registry/doc
+- [ ] `attest(record_id, actor, role)` — supplier/lab/auditor signs a record
+      with its own Stellar account → raises its verification level (1→4)
+- [ ] Actor registry: bodega / proveedor / laboratorio-auditor / importador
+- [ ] Batch lifecycle: `Created -> Vinified -> Bottled -> Exported -> Delivered`
+- [ ] Bottle-level state (for serialized QR/NFC anti-fraud):
+      `InCellar -> Exported -> Sold -> Opened` (opened can't reopen)
+- [ ] Fee sponsorship (fee-bump) so actors never need XLM — VinoTraza pays
+- [ ] Read endpoints: `get_batch`, `get_records`, `get_attestations`
+- [ ] Unit tests + deploy to Testnet; record contract ID in
+      `contracts/DEPLOYMENTS.md`
 
 ## Group 2 — Backend / API
 
-Off-chain service that feeds metadata to the contract and serves QR consumers.
+Metadata store, compliance documents, QR, verification engine.
 
-- [ ] Scaffold API service (`backend/`, Node + TypeScript or Python — pick one)
-- [ ] Batch metadata model: product info, lot, dates, e-label fields, VI-1 fields
-- [ ] `POST /batches` — create batch, hash metadata, call `register_batch`
-- [ ] `POST /batches/:id/attest` — collect actor signature, forward to contract
-- [ ] `GET /batches/:id` — merged view: on-chain attestations + off-chain metadata
-- [ ] EU e-label generator: ingredients, allergens, nutrition, recycling info
-      (Reg. (EU) 2021/2117 for wine)
-- [ ] VI-1 export document data capture (third-country wine imports)
-- [ ] QR code generation: URL → consumer verification page
-- [ ] Persistence (Postgres or SQLite for MVP) + migrations
-- [ ] Stellar RPC integration layer (stellar-sdk / soroban-client)
-- [ ] OpenAPI spec (`backend/openapi.yaml`)
+- [ ] Scaffold service (`backend/`, Node + TS or Python — pick one)
+- [ ] Models: winery (CUIT, INV no.), batch (varietal, vintage, IG, lot,
+      bottling date, ABV, volume), supply-chain records per stage
+      (vineyard → harvest → elaboration → aging → analysis → bottling →
+      export → import), documents, actors
+- [ ] `POST /batches`, `POST /batches/:id/records`, `POST /records/:id/attest`
+      — each mutation hashes payload and anchors on-chain
+- [ ] `GET /batches/:id` — merged view: records + attestations + level
+- [ ] EU e-label generator: ingredient list (incl. additives/sulfites),
+      nutrition per 100 ml, allergens — **no marketing, no user tracking**
+      on e-label section (Reg. (EU) 2021/2117)
+- [ ] VI-1 export data: INV certificate number/date + lab analysis
+      (ABV, total/volatile acidity, SO₂, dry extract) + doc hash
+- [ ] QR generation: per-lot (MVP) and serialized per-bottle
+- [ ] Scan event ingestion (approx. location, device, timestamp) for
+      clone detection — "scanned 47 times" / geo-anomaly alerts
+- [ ] `GET /b/:id/verify` — re-hash displayed data vs on-chain hash
+- [ ] Persistence (Postgres/SQLite) + OpenAPI spec (`backend/openapi.yaml`)
 
 ## Group 3 — Frontend / QR Experience
 
-Producer dashboard + public consumer verification page.
+Winery dashboard, supplier attestation flow, public verification page.
 
-- [ ] Scaffold web app (`frontend/`, React + Vite suggested)
-- [ ] Producer dashboard: create batch, attach e-label + VI-1 data, download QR
-- [ ] Actor attestation flow: supplier/auditor reviews and signs (Freighter wallet)
-- [ ] Public verification page (`/b/:id`) reached by scanning the QR:
-      timeline of attestations, e-label, VI-1 export data, on-chain proof link
-      (Stellar Expert)
-- [ ] Wallet integration: Freighter for signing attestations
-- [ ] i18n: EN/ES/IT/FR/PT (EU e-label language requirement)
-- [ ] QR print sheet: batch labels exportable to PDF
-- [ ] Mobile-first styling — consumers scan with phones
+- [ ] Scaffold app (`frontend/`, React + Vite suggested)
+- [ ] Winery dashboard: create batch, load supply-chain records per stage,
+      upload docs, generate e-label + VI-1 data, download QR labels
+- [ ] Supplier/lab portal: invited actor reviews a record and signs it
+      (Freighter wallet — no crypto knowledge needed, fees sponsored)
+- [ ] Public page `/b/:id` (QR target):
+      - product data, e-label section (compliant, isolated), VI-1/export docs
+      - supply chain timeline with per-record verification level (1–4 marks)
+      - "Verificar en blockchain" button → hash check + Stellar Expert link
+      - authenticity message: "Botella auténtica, primer escaneo" /
+        "este código ya fue escaneado N veces"
+- [ ] i18n: e-label must render in destination-country language
+      (EN/ES/IT/FR/PT/DE)
+- [ ] QR print sheet → PDF for bottling line
+- [ ] Mobile-first — consumers scan with phones
+
+## Post-MVP (reference, not in the 3 groups)
+
+- Bottle serialization + NFC/hidden-code anti-counterfeit tiers
+- Audit/certification flow (level-4 third-party certs, expiry state on-chain)
+- Barrel tokenization / en primeur presale, USDC payments to growers
+- Scan analytics panel (grey-market detection), consumer loyalty club
