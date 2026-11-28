@@ -22,12 +22,16 @@ Además del flujo de cosecha → vino → embotellado ya existente, `VINOTRACK_A
 | Superficie | Endpoints | Regla decisiva |
 |---|---|---|
 | Perfil de bodega | `GET/PATCH /api/winery` | Edita nombre, CUIT, INV, dirección y cuenta pública Stellar declarada; `null` limpia opcionales. Los snapshots cerrados no se reescriben. |
-| Operadores | `GET/POST /api/operators`, `POST /api/operators/:id/disable`, `POST /api/operators/:id/enable` | Alta de operadores de la misma bodega, email único normalizado y baja lógica idempotente que invalida sesiones. No permite auto-baja ni dejar la bodega sin operadores activos. En esta edición todos los operadores tienen los mismos privilegios: no hay roles. |
+| Operadores | `GET/POST /api/operators`, `POST /api/operators/:id/disable`, `POST /api/operators/:id/enable` | Alta de operadores de la misma bodega, email único normalizado y baja lógica idempotente que invalida sesiones. Roles `admin`/`operator`: el primer operador de la bodega es admin y solo un admin gestiona operadores y edita el perfil de bodega (403 en caso contrario). No permite auto-baja, dejar la bodega sin operadores activos ni deshabilitar al último admin activo. |
 | Catálogo | `GET/PATCH /api/actors/:id`, `GET/PATCH /api/products/:id` | Corrige actores y plantillas SKU. No hay borrado porque forman parte de la trazabilidad histórica; lo ya cerrado queda congelado en snapshot. Las cuentas Stellar se validan como claves públicas Ed25519. |
 | Orígenes | `GET /api/harvest-lots/:id`, `GET /api/wine-lots/:id` | Traza inversa: qué vinos usan una cosecha, composición enriquecida de un vino, lotes de embotellado que lo consumen y cantidad de análisis. |
 | Inventario serializado | `GET /api/bottling-lots/:id/units?state=&limit=&offset=` | Inventario paginado privado con `serial` estable por lote, código, hoja Merkle, estado y contadores de escaneo. El filtro por estado no renumera los seriales. |
 | Apertura manual | `POST /api/bottling-lots/:id/units/:unitId/open` | Marca `opened` una unidad activa/escaneada/sospechosa sin alterar el conjunto comprometido en la raíz Merkle. |
-| Borrado seguro | `DELETE /api/bottling-lots/:id` | Solo borradores no publicados. Elimina transaccionalmente seriales, fuentes, documentos, eventos, invitaciones y evidencias locales asociadas. Un lote cerrado, publicado o retirado devuelve 409 porque la trazabilidad histórica no se destruye. |
+| Borrado seguro | `DELETE /api/bottling-lots/:id` | Solo borradores no publicados. Elimina transaccionalmente seriales, fuentes, documentos, eventos, invitaciones y evidencias locales asociadas. Un lote cerrado, publicado o retirado devuelve 409 porque la trazabilidad histórica no se destruye. Un acuse externo de invitación en cualquier evento del lote bloquea el borrado aunque sea borrador. |
+| Balance de masa | `volumeLiters` en `POST/PATCH /api/wine-lots/:id`; `wineBalance` en listado/detalle | Un vino con volumen declarado acota la creación y el cierre de embotellados: el consumo se calcula de los lotes cerrados/publicados/retirados (`actualQty × formato × pct`) y excederlo devuelve 409. Los vinos legacy sin volumen no tienen control duro. |
+| Seriales persistentes | `serial` en inventario, CSV y PDF | Cada unidad generada recibe `serial 1..N` persistido en SQLite al crearla — no depende del orden físico de la tabla. El cierre activa exactamente los seriales `1..actualQty`, así la primera etiqueta impresa es la primera botella activa. |
+| Impresión y control | `GET .../codes.csv`, `GET .../qr.pdf` | El CSV excluye unidades anuladas por defecto (`?includeVoided=1` las incluye para control de destrucción) y lleva columnas `serial,code,url,state`. El PDF de etiquetas excluye anuladas, ordena por serial y numera cada etiqueta `#serial · código`. Página fuera de rango → 404; `page/per` inválidos → 400. |
+| Corrección e invalidación | `PATCH /api/harvest-lots/:id`, `POST .../documents/:id/revoke`, `POST .../analyses/:id/revoke`, `POST /api/invitations/:token/revoke` | Cosechas corrigen kg/fecha/brix (finca y cepa son identidad inmutable). Documentos y análisis se invalidan con motivo sin borrar el archivo ni el hash: la evidencia queda. Invitaciones se revocan individualmente sin revocar todo el evento. |
 
 Los lotes cerrados antes de la corrección Merkle no se reescriben silenciosamente: si una raíz histórica fue calculada con la convención antigua, la recomputación actual devuelve negativo en vez de mutar el compromiso. Los lotes cerrados con esta versión usan la convención G1/RFC 6962 desde el cierre.
 
@@ -60,18 +64,20 @@ Los tests de este comprobador usan XDR sintético. **No hay evidencia de integra
 
 ## Evidencia G1 desde la aplicación (solo lectura)
 
-La misma lógica del comprobador (`expectedBatch` + `readTestnetReceipt` en `backend/src/services/testnet-receipt.ts`) está expuesta en la API **solo si el operador configura las tres variables, todas o ninguna**:
+La misma lógica del comprobador (`expectedBatch` + `readTestnetReceipt` en `backend/src/services/testnet-receipt.ts`) está expuesta en la API. El contrato es uno por instalación; la **identidad de cada bodega se resuelve de su propio perfil** — una bodega solo puede producir evidencia válida para la cuenta que ella misma declaró, nunca para la de otra:
 
 | Variable | Contenido |
 |---|---|
-| `STELLAR_G1_CONTRACT_ID` | ID del contrato Soroban de Testnet (`C…`) |
-| `STELLAR_G1_WINERY_ID` | id interno de **una** bodega de esta instalación |
-| `STELLAR_G1_WINERY_PUBLIC_KEY` | cuenta pública Stellar (`G…`) de esa bodega |
+| `STELLAR_G1_CONTRACT_ID` | ID del contrato Soroban de Testnet (`C…`) — sin esta variable no hay superficie G1 |
+| cuenta pública de bodega | `stellarAccount` en `PATCH /api/winery` (validada como Ed25519) — es la identidad on-chain del tenant |
+| `STELLAR_G1_WINERY_ID` + `STELLAR_G1_WINERY_PUBLIC_KEY` | **override de piloto** opcional: fija la identidad de UN tenant para pruebas sin editar perfiles. Si el par no coincide con ese tenant, la resolución falla cerrada (sin evidencia), nunca cae en silencio a otra identidad |
+
+Importante: el `batchId` del handoff y del contrato es **SHA-256 simple del id de lote** (`batchIdHash` en `services/hash.ts`), NO la hoja Merkle domain-separated de las unidades. Son dos digests distintos por diseño: uno identifica el lote ante el contrato, el otro compromete cada botella en el árbol.
 
 - `POST /api/bottling-lots/:id/receipt {txHash}` (dueño, lote cerrado+publicado+serializado+no retirado): relee la transacción y el `get_batch` **actual** contra `https://soroban-testnet.stellar.org` (timeout 10 s, sin URL arbitraria) y guarda la evidencia en `g1_receipt`. Una tx distinta para el mismo lote → 409; nunca sobrescribe.
 - `GET /api/l/:id/receipt` (público, rate-limit `RATE_LIMIT_RECEIPT`): `unregistered` / `unavailable` / `matches` — la lectura es **fresca en cada llamada**; config desvíada, lote retirado o RPC caído nunca devuelven positivo. `/api/l/:id` y `/api/v/:code` solo agregan el booleano `hasReceipt` para no gastar lecturas RPC.
 - En el panel: descarga de `{payload,dataHash}` (snapshot) y del handoff `register_batch` sin firmar; con G1 configurado, campo para registrar un `txHash` existente. Las fichas públicas muestran "Verificar en Stellar Testnet" solo cuando hay evidencia, y el cliente **recomputa la huella del payload mostrado** antes de pintar verde.
-- **Limitación de perfil:** una sola bodega/contrato por instalación; no hay selección por tenant ni multi-contrato. No hay firma, envío, patrocinio ni llamadas a otros ambientes; `/anchor` sigue en 503 honesto.
+- **Limitación de perfil:** un solo contrato por instalación (no multi-contrato), pero la identidad es multi-tenant por perfil de bodega. No hay firma, envío, patrocinio ni llamadas a otros ambientes; `/anchor` sigue en 503 honesto.
 
 ## Publicación
 

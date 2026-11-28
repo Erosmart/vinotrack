@@ -66,8 +66,8 @@ export async function createApp() {
   app.get("/api/mode", (_req, res) => {
     const body: Record<string, unknown> = { mode: appMode ? "app" : demo ? "demo" : "none" };
     if (appMode) {
-      void import("./services/g1.js").then(({ g1Config }) => {
-        res.json({ ...body, g1Configured: !!g1Config() });
+      void import("./services/g1.js").then(({ g1Configured }) => {
+        res.json({ ...body, g1Configured: g1Configured() });
       });
       return;
     }
@@ -186,11 +186,28 @@ export async function createApp() {
     app.use((_req, res) => res.status(404).json({ error: "no encontrado" }));
   }
 
-  // Errores de parseo JSON → JSON, nunca stack ni HTML.
+  // Errores de body-parser/Express → JSON uniforme, nunca HTML ni stack.
+  // Sin esto un payload grande o malformado devolvía la página de error de
+  // Express con internals del proceso.
   app.use(
     (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
-      if (err instanceof SyntaxError) return res.status(400).json({ error: "JSON inválido" });
+      const e = err as { type?: string; status?: number } | null;
+      if (err instanceof SyntaxError || e?.type === "entity.parse.failed")
+        return res.status(400).json({ error: "JSON inválido" });
+      if (e?.type === "entity.too.large")
+        return res.status(413).json({ error: "cuerpo demasiado grande" });
+      if (e?.type === "entity.verify.failed" || e?.type === "encoding.unsupported" ||
+          e?.type === "charset.unsupported" || e?.type === "request.aborted")
+        return res.status(400).json({ error: "solicitud inválida" });
       next(err);
+    },
+  );
+  // catch-all final: cualquier error no manejado responde JSON genérico —
+  // el detalle queda en el log del servidor, jamás en la respuesta.
+  app.use(
+    (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      console.error("error no controlado:", err);
+      if (!res.headersSent) res.status(500).json({ error: "error interno" });
     },
   );
 

@@ -52,6 +52,13 @@ export async function verifyPassword(
   return hash.length === expected.length && timingSafeEqual(hash, expected);
 }
 
+// Hash dummy de formato válido (sal y hash en cero). El login verifica la
+// contraseña contra ESTE hash cuando el email no existe o el operador está
+// deshabilitado: sin ese scrypt, el tiempo de respuesta delata qué emails
+// están registrados (enumeración por timing). La verificación nunca matchea
+// porque el contenido almacenado no corresponde a ninguna contraseña real.
+export const DUMMY_PASS_HASH = `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${Buffer.alloc(16).toString("base64url")}$${Buffer.alloc(KEYLEN).toString("base64url")}`;
+
 export const sha256hex = (s: string) =>
   createHash("sha256").update(s, "utf8").digest("hex");
 
@@ -85,6 +92,7 @@ export interface SessionInfo {
   operatorId: string;
   wineryId: string;
   email: string;
+  role: string;
 }
 
 export function createSession(operatorId: string, wineryId: string): string {
@@ -104,12 +112,12 @@ export function destroySession(token: string) {
 export function lookupSession(token: string): SessionInfo | null {
   const row = db
     .prepare(
-      `SELECT s.operator_id, s.winery_id, o.email, s.expires_at, o.disabled_at
+      `SELECT s.operator_id, s.winery_id, o.email, o.role, s.expires_at, o.disabled_at
        FROM session s JOIN operator o ON o.id = s.operator_id
        WHERE s.token_hash = ?`,
     )
     .get(sha256hex(token)) as
-    | { operator_id: string; winery_id: string; email: string; expires_at: string; disabled_at: string | null }
+    | { operator_id: string; winery_id: string; email: string; role: string; expires_at: string; disabled_at: string | null }
     | undefined;
   if (!row) return null;
   if (row.disabled_at) {
@@ -120,7 +128,24 @@ export function lookupSession(token: string): SessionInfo | null {
     db.prepare(`DELETE FROM session WHERE token_hash = ?`).run(sha256hex(token));
     return null;
   }
-  return { operatorId: row.operator_id, wineryId: row.winery_id, email: row.email };
+  return { operatorId: row.operator_id, wineryId: row.winery_id, email: row.email, role: row.role };
+}
+
+// Limpieza periódica de sesiones expiradas: sin ella la tabla crece para
+// siempre en instalaciones de larga vida. Corre en segundo plano, cada hora,
+// sin bloquear arranque ni requests.
+export function startSessionSweeper(): ReturnType<typeof setInterval> | null {
+  if (process.env.NODE_ENV === "test") return null;
+  const sweep = () => {
+    try {
+      db.prepare(`DELETE FROM session WHERE expires_at < datetime('now')`).run();
+    } catch {
+      // la base pudo cerrarse en un shutdown — no hay nada que reportar
+    }
+  };
+  const timer = setInterval(sweep, 60 * 60 * 1000);
+  if (typeof timer.unref === "function") timer.unref();
+  return timer;
 }
 
 export function setSessionCookie(res: Response, token: string) {
@@ -134,7 +159,7 @@ export function clearSessionCookie(res: Response) {
   );
 }
 
-// Middleware: exige sesión válida; deja wineryId/operatorId en res.locals.
+// Middleware: exige sesión válida; deja wineryId/operatorId/role en res.locals.
 export function requireSession(req: Request, res: Response, next: NextFunction) {
   const token = parseCookies(req)[SESSION_COOKIE];
   const s = token ? lookupSession(token) : null;
@@ -142,6 +167,16 @@ export function requireSession(req: Request, res: Response, next: NextFunction) 
   res.locals.wineryId = s.wineryId;
   res.locals.operatorId = s.operatorId;
   res.locals.email = s.email;
+  res.locals.role = s.role;
+  next();
+}
+
+// Solo el rol 'admin' gestiona operadores y el perfil sensible de la bodega:
+// un operador comprometido no puede bloquear a la empresa entera ni dar de
+// alta cuentas nuevas. El resto del panel sigue abierto a ambos roles (MVP).
+export function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (res.locals.role !== "admin")
+    return res.status(403).json({ error: "requiere rol administrador" });
   next();
 }
 

@@ -28,11 +28,9 @@ function InviteInner({ token }: { token: string }) {
       .invitation(token)
       .then((data) => {
         if (!vivo) return;
-        setFase(
-          data.expired || data.revoked
-            ? { fase: "caducada", data }
-            : { fase: "ok", data },
-        );
+        // el 200 solo llega con la invitación vigente — expirada/revocada
+        // es un 410 que cae en el catch de abajo
+        setFase({ fase: "ok", data });
       })
       .catch((e) => {
         if (!vivo) return;
@@ -76,11 +74,7 @@ function InviteInner({ token }: { token: string }) {
     return (
       <div className="aviso-page">
         <h1>Invitación no disponible</h1>
-        <p>
-          {fase.data?.revoked
-            ? "Esta invitación fue revocada por la bodega."
-            : "Esta invitación expiró o fue revocada. Pedí una nueva a la bodega."}
-        </p>
+        <p>Esta invitación expiró o fue revocada. Pedí una nueva a la bodega.</p>
         <Link className="btn btn--linea" to="/">Volver</Link>
       </div>
     );

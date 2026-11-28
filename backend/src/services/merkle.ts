@@ -180,6 +180,80 @@ export function merkleRoot(codes: string[]): string {
 }
 
 /**
+ * A pre-built Merkle tree: leaf hashes and subtree roots are computed ONCE at
+ * construction (O(n) hashes) and every proof afterwards costs O(log n) reads
+ * from the memoized nodes instead of re-hashing the whole leaf set.
+ *
+ * Use this for repeated proofs over the same immutable leaf set (e.g. the
+ * frozen units of a closed bottling lot).
+ */
+export interface MerkleTree {
+  /** 64-char lowercase hex root digest. */
+  readonly root: string;
+  /** Number of leaves in the tree. */
+  readonly treeSize: number;
+  /** Inclusion proof for `code`, or null when the code is not a leaf. */
+  proof(code: string): MerkleProof | null;
+}
+
+export function buildMerkleTree(codes: string[]): MerkleTree {
+  const leaves = prepareSortedLeaves(codes);
+  const n = leaves.length;
+  const indexByCode = new Map<string, number>();
+  for (let i = 0; i < n; i++) indexByCode.set(leaves[i].code, i);
+
+  // Memoized subtree roots keyed by "start:end" — each node is hashed at
+  // most once no matter how many proofs touch it.
+  const nodeCache = new Map<string, Buffer>();
+  function subtreeRoot(start: number, end: number): Buffer {
+    const key = `${start}:${end}`;
+    const hit = nodeCache.get(key);
+    if (hit) return hit;
+    const size = end - start;
+    let root: Buffer;
+    if (size === 1) {
+      root = leaves[start].hash;
+    } else {
+      const k = largestPowerOfTwoLessThan(size);
+      root = nodeHashBytes(subtreeRoot(start, start + k), subtreeRoot(start + k, end));
+    }
+    nodeCache.set(key, root);
+    return root;
+  }
+
+  const rootBuffer = subtreeRoot(0, n);
+
+  return {
+    root: rootBuffer.toString("hex"),
+    treeSize: n,
+    proof(code: string): MerkleProof | null {
+      const leafIndex = indexByCode.get(code);
+      if (leafIndex === undefined) return null;
+      // Walk top-down collecting the sibling at each level, then reverse
+      // into bottom-up order for the proof format.
+      const siblings: MerkleSibling[] = [];
+      let start = 0;
+      let end = n;
+      let idx = leafIndex;
+      while (end - start > 1) {
+        const size = end - start;
+        const k = largestPowerOfTwoLessThan(size);
+        const split = start + k;
+        if (idx < split) {
+          siblings.push({ position: "right", hash: subtreeRoot(split, end).toString("hex") });
+          end = split;
+        } else {
+          siblings.push({ position: "left", hash: subtreeRoot(start, split).toString("hex") });
+          start = split;
+        }
+      }
+      siblings.reverse();
+      return { leafIndex, treeSize: n, siblings };
+    },
+  };
+}
+
+/**
  * Generates an RFC 6962 inclusion proof for `code` within the Merkle tree built from `codes`.
  */
 export function merkleProof(codes: string[], code: string): MerkleProof {

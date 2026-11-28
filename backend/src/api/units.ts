@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
-import { scanLimiter } from "../services/auth.js";
-import { merkleProof, verifyProof } from "../services/merkle.js";
+import { scanLimiter, rateLimited } from "../services/auth.js";
+import { buildMerkleTree, verifyProof, type MerkleTree } from "../services/merkle.js";
+import { leafHash } from "../services/merkle.js";
 import { ELABEL_I18N } from "./helpers.js";
 
 // ===== Rutas públicas por unidad (/v/:code) — SOLO lectura de lotes
@@ -63,13 +64,56 @@ function activeLeaves(lotId: string): string[] {
   ).map((r) => r.code);
 }
 
+// Caché LRU de árboles construidos. El conjunto de hojas de un lote cerrado
+// es INMUTABLE (las unidades solo transitan active→scanned/suspicious/opened,
+// nunca salen del conjunto), así que la clave lotId:merkleRoot es estable para
+// siempre. Sin esto, cada GET público re-hasheaba miles de hojas en el hilo
+// principal (~350 ms para 10 200 hojas) — un puñado de requests anónimos
+// concurrentes congelaba todo el proceso.
+const TREE_CACHE_MAX = 8;
+const treeCache = new Map<string, MerkleTree>();
+
+function treeFor(lotId: string, merkleRoot: string): MerkleTree | null {
+  const key = `${lotId}:${merkleRoot}`;
+  const hit = treeCache.get(key);
+  if (hit) {
+    // refrescar posición LRU
+    treeCache.delete(key);
+    treeCache.set(key, hit);
+    return hit;
+  }
+  const leaves = activeLeaves(lotId);
+  if (!leaves.length) return null;
+  let tree: MerkleTree;
+  try {
+    tree = buildMerkleTree(leaves);
+  } catch {
+    return null;
+  }
+  // Aun cuando la raíz reconstruida NO reproduzca la comprometida (lotes
+  // legacy cerrados con la convención vieja, o hojas alteradas), el árbol se
+  // cachea igual: verifyProof contra la raíz comprometida es la compuerta
+  // honesta y reportará verified:false — nunca un falso positivo ni un
+  // engañoso "lote sin seriales".
+  treeCache.set(key, tree);
+  if (treeCache.size > TREE_CACHE_MAX) {
+    const oldest = treeCache.keys().next().value;
+    if (oldest !== undefined) treeCache.delete(oldest);
+  }
+  return tree;
+}
+
 function proofFor(u: UnitJoin) {
   if (!u.merkle_root) return null;
   try {
-    const leaves = activeLeaves(u.lot_id);
-    const proof = merkleProof(leaves, u.unit_code);
+    const tree = treeFor(u.lot_id, u.merkle_root);
+    if (!tree) return null;
+    const proof = tree.proof(u.unit_code);
+    if (!proof) return null;
     const valid = verifyProof(u.unit_code, proof, u.merkle_root);
-    return { codeHash: u.unit_code_hash, proof, root: u.merkle_root, valid };
+    // el codeHash se RECOMPUTA del código bruto: la columna almacenada puede
+    // arrastrar valores legacy pre-corrección; la hoja canónica manda.
+    return { codeHash: leafHash(u.unit_code), proof, root: u.merkle_root, valid };
   } catch {
     return null;
   }
@@ -137,7 +181,12 @@ function gate(u: UnitJoin | undefined) {
   return null; // seguir
 }
 
-unitsRouter.get("/v/:code", (req, res) => {
+// Rate limit de lectura pública: la caché de árboles vuelve barata la
+// verificación, pero el endpoint sigue siendo anónimo y golpea la DB.
+const publicReadLimiter = (req: Parameters<typeof rateLimited>[0], res: Parameters<typeof rateLimited>[1], next: Parameters<typeof rateLimited>[2]) =>
+  rateLimited(req, res, next, "public-read", Math.max(1, Number(process.env.RATE_LIMIT_PUBLIC_READ) || 120));
+
+unitsRouter.get("/v/:code", publicReadLimiter, (req, res) => {
   const u = loadUnit(req.params.code);
   const g = gate(u);
   if (g) return res.status(g.status).json(g.body);
@@ -158,7 +207,7 @@ unitsRouter.get("/v/:code", (req, res) => {
   });
 });
 
-unitsRouter.get("/v/:code/verify", (req, res) => {
+unitsRouter.get("/v/:code/verify", publicReadLimiter, (req, res) => {
   const u = loadUnit(req.params.code);
   const g = gate(u);
   if (g) return res.status(g.status).json({ ...g.body, verified: false });

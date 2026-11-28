@@ -378,7 +378,8 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
   const [confirmClose, setConfirmClose] = useState(false);
   const [reason, setReason] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
-  const [scanSummary, setScanSummary] = useState<{ byState: Record<string, number>; anomalies: { approx_country: string | null; created_at: string; anomaly: string | null }[] } | null>(null);
+  // tipo derivado del cliente — incluye el código de unidad de cada anomalía
+  const [scanSummary, setScanSummary] = useState<Awaited<ReturnType<typeof appApi.scans>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [txHash, setTxHash] = useState("");
   const [receiptMsg, setReceiptMsg] = useState<string | null>(null);
@@ -477,12 +478,16 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
             Publicar ficha local
           </button>
         )}
+        {Object.values(lot.units ?? {}).some((n) => n > 0) && (
+          <>
+            <a className="btn btn--linea" href={appApi.codesCsvUrl(lot.id)}>CSV códigos</a>
+            <a className="btn btn--linea" href={appApi.qrPdfUrl(lot.id)}>QR PDF etiquetas</a>
+          </>
+        )}
         {lot.published && (
           <>
             <Link className="btn btn--linea" to={`/l/${lot.id}`}>Ver ficha pública</Link>
             <a className="btn btn--linea" href={appApi.lotQrUrl(lot.id)}>QR del lote (PNG)</a>
-            <a className="btn btn--linea" href={appApi.codesCsvUrl(lot.id)}>CSV códigos</a>
-            <a className="btn btn--linea" href={appApi.qrPdfUrl(lot.id)}>QR PDF</a>
             <button type="button" className="btn btn--linea" disabled={busy}
               onClick={bajarSnapshot}>
               Snapshot JSON
@@ -553,7 +558,9 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
               <ul className="panel__lista">
                 {scanSummary.anomalies.map((a, i) => (
                   <li key={i}>
-                    {a.anomaly ?? "relectura"}{a.approx_country ? ` · ${a.approx_country}` : ""}
+                    {a.anomaly ?? "relectura"}
+                    {a.code ? ` · unidad ${a.code}` : ""}
+                    {a.approx_country ? ` · ${a.approx_country}` : ""}
                     <span className="panel__nota"> · {a.created_at}</span>
                   </li>
                 ))}
@@ -751,6 +758,7 @@ function TabOrigenes() {
   const wines = useList<WineLot>(appApi.wineLots);
   const [hForm, setHForm] = useState({ farmId: "", cepaId: "", kg: 1000, deliveredOn: "", brix: "" });
   const [wVessel, setWVessel] = useState("");
+  const [wVolume, setWVolume] = useState("");
   const [wSources, setWSources] = useState<SourceRow[]>([{ id: "", pct: 100 }]);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -783,10 +791,12 @@ function TabOrigenes() {
     try {
       await appApi.createWine({
         vessel: wVessel,
+        ...(wVolume ? { volumeLiters: Number(wVolume) } : {}),
         sources: wSources.map(({ id, pct }) => ({ id, pct })),
       });
       setMsg("Vino de origen registrado.");
       setWVessel("");
+      setWVolume("");
       setWSources([{ id: "", pct: 100 }]);
       wines.reload();
     } catch (err) { setMsg(err instanceof ApiError ? err.message : "error"); }
@@ -824,6 +834,9 @@ function TabOrigenes() {
         <form className="panel__form" onSubmit={crearVino}>
           <h3>Vino de origen (granel)</h3>
           <label>Recipiente<input value={wVessel} onChange={(e) => setWVessel(e.target.value)} required maxLength={80} placeholder="Tanque 3" /></label>
+          <label>Volumen en litros (opcional — activa el control de balance)
+            <input type="number" min={1} step="0.5" value={wVolume} onChange={(e) => setWVolume(e.target.value)} placeholder="5000" />
+          </label>
           <SourcesEditor
             options={(harvests.items ?? []).map((h) => ({
               id: h.id,
@@ -851,6 +864,11 @@ function TabOrigenes() {
         {(wines.items ?? []).map((w) => (
           <li key={w.id}>
             {w.vessel} <span className="panel__nota">· {w.id} · {w.sources.map((s) => `${s.pct}%`).join("+")}</span>
+            {w.volumeLiters != null && (
+              <span className="panel__nota">
+                {" "}· {w.availableLiters ?? "?"} L disp. de {w.volumeLiters} L
+              </span>
+            )}
             <WineAnalysis wineId={w.id} />
           </li>
         ))}

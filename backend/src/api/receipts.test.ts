@@ -119,7 +119,12 @@ beforeAll(async () => {
   app.use(
     "/api",
     createReceiptsRouter({
-      config: () => cfg,
+      // resolución por bodega: la cfg fijada a un tenant solo aplica a él;
+      // las demás bodegas quedan sin identidad G1 (null)
+      config: (wineryId) =>
+        cfg && cfg.wineryId === wineryId
+          ? { contract: cfg.contract, wineryPublicKey: cfg.wineryPublicKey }
+          : null,
       read: async (expected, txHash) => {
         lastExpected = expected;
         if (readMode === "verify") throw new Error("No coincide: data_hash");
@@ -147,7 +152,7 @@ beforeAll(async () => {
 afterAll(() => server?.close());
 
 describe("POST /bottling-lots/:id/receipt", () => {
-  it("sin config → 503; config de OTRA bodega → 404; lote ajeno → 404", async () => {
+  it("sin config → 503; sin identidad propia → 503; lote ajeno → 404", async () => {
     const a = await signup("G1 Alfa", "g1a@test.dev");
     const b = await signup("G1 Beta", "g1b@test.dev");
     const lotA = await makeClosedPublishedLot(a, "A");
@@ -158,11 +163,13 @@ describe("POST /bottling-lots/:id/receipt", () => {
     expect(noCfg.status).toBe(503);
     expect(noCfg.body.code).toBe("G1_NOT_CONFIGURED");
 
-    // config válida pero de la bodega B → A no puede usarla (404, no filtra)
+    // identidad fijada solo para la bodega B → A no tiene resolución G1
+    // propia: 503 honesto (el lote es de A, no se filtra nada de otro tenant)
     const meB = await b.get("/api/session");
     cfg = { contract: CONTRACT, wineryId: meB.body.winery.id, wineryPublicKey: PUBKEY };
     const wrongTenant = await a.post(`/api/bottling-lots/${lotA}/receipt`, { txHash: TX });
-    expect(wrongTenant.status).toBe(404);
+    expect(wrongTenant.status).toBe(503);
+    expect(wrongTenant.body.code).toBe("G1_NOT_CONFIGURED");
 
     // lote de B consultado por A → 404
     const lotB = await makeClosedPublishedLot(b, "B");
@@ -316,9 +323,9 @@ describe("GET /l/:id/receipt", () => {
   });
 });
 
-describe("g1Config (todo-o-nada)", () => {
-  it("sin variables → null; parcial → null; inválido → null; completo → config", async () => {
-    const { g1Config } = await import("../services/g1.js");
+describe("resolveG1 (multi-tenant)", () => {
+  it("sin contrato → null; contrato inválido → null; override piloto; perfil de bodega", async () => {
+    const { resolveG1, g1Contract } = await import("../services/g1.js");
     const saved = {
       c: process.env.STELLAR_G1_CONTRACT_ID,
       w: process.env.STELLAR_G1_WINERY_ID,
@@ -328,19 +335,47 @@ describe("g1Config (todo-o-nada)", () => {
       delete process.env.STELLAR_G1_CONTRACT_ID;
       delete process.env.STELLAR_G1_WINERY_ID;
       delete process.env.STELLAR_G1_WINERY_PUBLIC_KEY;
-      expect(g1Config()).toBeNull();
+      expect(g1Contract()).toBeNull();
+      expect(resolveG1("wy-cualquiera")).toBeNull();
+
+      // contrato inválido → null
+      process.env.STELLAR_G1_CONTRACT_ID = "no-es-un-contrato";
+      expect(g1Contract()).toBeNull();
+
+      // contrato válido, bodega sin cuenta en perfil ni override → null
       process.env.STELLAR_G1_CONTRACT_ID = CONTRACT;
-      expect(g1Config()).toBeNull(); // parcial
-      process.env.STELLAR_G1_WINERY_ID = "w-1";
-      process.env.STELLAR_G1_WINERY_PUBLIC_KEY = "no-es-una-clave";
-      expect(g1Config()).toBeNull(); // inválido
+      expect(g1Contract()).toBe(CONTRACT);
+      expect(resolveG1("wy-sin-perfil-ni-nada")).toBeNull();
+
+      // override piloto: aplica SOLO al tenant fijado
+      const a = await signup("G1 Eta", "g1eta@test.dev");
+      const me = await a.get("/api/session");
+      process.env.STELLAR_G1_WINERY_ID = me.body.winery.id;
       process.env.STELLAR_G1_WINERY_PUBLIC_KEY = PUBKEY;
-      const c = g1Config();
-      expect(c).toEqual({ contract: CONTRACT, wineryId: "w-1", wineryPublicKey: PUBKEY });
+      const pinned = resolveG1(me.body.winery.id);
+      expect(pinned).toEqual({ contract: CONTRACT, wineryPublicKey: PUBKEY });
+      expect(resolveG1("wy-otra-bodega")).toBeNull(); // no fija ajenos
+
+      // override inválido → null y NO cae al perfil
+      process.env.STELLAR_G1_WINERY_PUBLIC_KEY = "G-invalida";
+      expect(resolveG1(me.body.winery.id)).toBeNull();
+
+      // sin override: la cuenta del PERFIL de la bodega manda
+      delete process.env.STELLAR_G1_WINERY_ID;
+      delete process.env.STELLAR_G1_WINERY_PUBLIC_KEY;
+      const rr = await fetch(`${base}/api/winery`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: (a as unknown as { cookieHeader: string }).cookieHeader },
+        body: JSON.stringify({ stellarAccount: PUBKEY }),
+      });
+      expect(rr.status).toBe(200);
+      expect(resolveG1(me.body.winery.id)).toEqual({ contract: CONTRACT, wineryPublicKey: PUBKEY });
+      // otra bodega sin cuenta declarada sigue sin resolución
+      expect(resolveG1("wy-otra-bodega")).toBeNull();
     } finally {
-      for (const [k, v] of [["STELLAR_G1_CONTRACT_ID", saved.c], ["STELLAR_G1_WINERY_ID", saved.w], ["STELLAR_G1_WINERY_PUBLIC_KEY", saved.p]] as const) {
-        if (v === undefined) delete process.env[k]; else process.env[k] = v;
-      }
+      if (saved.c) process.env.STELLAR_G1_CONTRACT_ID = saved.c; else delete process.env.STELLAR_G1_CONTRACT_ID;
+      if (saved.w) process.env.STELLAR_G1_WINERY_ID = saved.w; else delete process.env.STELLAR_G1_WINERY_ID;
+      if (saved.p) process.env.STELLAR_G1_WINERY_PUBLIC_KEY = saved.p; else delete process.env.STELLAR_G1_WINERY_PUBLIC_KEY;
     }
   });
 });

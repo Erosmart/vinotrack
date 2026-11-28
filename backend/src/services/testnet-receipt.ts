@@ -2,8 +2,7 @@ import {
   Address, BASE_FEE, Contract, FeeBumpTransaction, Networks, StrKey,
   TransactionBuilder, rpc, scValToNative, xdr,
 } from "@stellar/stellar-sdk";
-import { createHash } from "node:crypto";
-import { payloadHash } from "./hash.js";
+import { batchIdHash, payloadHash } from "./hash.js";
 
 const hex32 = /^[0-9a-f]{64}$/;
 const mismatch = (field: string): never => {
@@ -29,7 +28,7 @@ export function expectedBatch(sheet: unknown, contract: string, winery: string, 
   const dataHash = payloadHash(record.payload);
   if (record.dataHash !== dataHash) mismatch("huella del snapshot local");
   return {
-    batchId: createHash("sha256").update(lot, "utf8").digest("hex"),
+    batchId: batchIdHash(lot),
     dataHash, merkleRoot, contract, winery,
   };
 }

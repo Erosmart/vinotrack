@@ -39,7 +39,7 @@ const del = <T>(path: string) => req<T>(path, { method: "DELETE" });
 
 export interface Session {
   winery: { id: string; name: string; stellarPublicKey?: string | null };
-  operator: { id: string; email: string };
+  operator: { id: string; email: string; role?: string };
 }
 
 export interface WineryProfile {
@@ -47,7 +47,7 @@ export interface WineryProfile {
   address: string | null; stellarAccount: string | null;
 }
 export interface OperatorInfo {
-  id: string; email: string; createdAt: string; disabledAt: string | null; current: boolean;
+  id: string; email: string; role: string; createdAt: string; disabledAt: string | null; current: boolean;
 }
 export interface Actor {
   id: string; name: string; role: string; location: string | null;
@@ -70,6 +70,7 @@ export interface HarvestLot {
 }
 export interface WineLot {
   id: string; vessel: string; startedOn: string | null;
+  volumeLiters?: number | null; consumedLiters?: number; availableLiters?: number | null;
   sources: { id: string; pct: number }[];
 }
 export interface BottlingLot {
@@ -80,6 +81,7 @@ export interface BottlingLot {
   dataHash: string | null; merkleRoot: string | null;
   units?: Record<string, number>;
   snapshot?: Record<string, unknown> | null;
+  materials?: Record<string, string> | null;
 }
 export interface BottlingUnit {
   id: string; serial: number; code: string; codeHash: string; state: string;
@@ -169,8 +171,12 @@ export const appApi = {
       usedByBottlingLots: { id: string; pct: number; state: string; published: boolean }[];
       analysesCount: number;
     }>(`/wine-lots/${encodeURIComponent(id)}`),
-  createWine: (input: { vessel: string; startedOn?: string; sources: { id: string; pct: number }[] }) =>
+  createWine: (input: { vessel: string; startedOn?: string; volumeLiters?: number; sources: { id: string; pct: number }[] }) =>
     post<WineLot>("/wine-lots", input),
+  updateWine: (id: string, input: { vessel?: string; startedOn?: string | null; volumeLiters?: number | null }) =>
+    patch<WineLot>(`/wine-lots/${encodeURIComponent(id)}`, input),
+  updateHarvest: (id: string, input: { kg?: number; deliveredOn?: string; brix?: number | null }) =>
+    patch<HarvestLot>(`/harvest-lots/${encodeURIComponent(id)}`, input),
 
   // embotellado
   bottlingLots: () => req<BottlingLot[]>("/bottling-lots"),
@@ -178,6 +184,7 @@ export const appApi = {
   createLot: (input: {
     productId: string; vintage: number; plannedQty: number; bottledOn: string;
     sources: { id: string; pct: number }[]; nutrition?: Record<string, number>;
+    materials?: Record<string, string>;
   }) => post<BottlingLot>("/bottling-lots", input),
   deleteLot: (id: string) => del<void>(`/bottling-lots/${encodeURIComponent(id)}`),
   units: (id: string, opts: { state?: string; limit?: number; offset?: number } = {}) => {
@@ -216,7 +223,8 @@ export const appApi = {
       byState: Record<string, number>;
       anomalies: { approx_country: string | null; created_at: string; anomaly: string | null; code?: string }[];
     }>(`/bottling-lots/${id}/scans`),
-  codesCsvUrl: (id: string) => `/api/bottling-lots/${id}/codes.csv`,
+  codesCsvUrl: (id: string, includeVoided = false) =>
+    `/api/bottling-lots/${id}/codes.csv${includeVoided ? "?includeVoided=1" : ""}`,
   qrPdfUrl: (id: string, page = 1, per = 9) =>
     `/api/bottling-lots/${id}/qr.pdf?page=${page}&per=${per}`,
   lotQrUrl: (id: string) => `/api/bottling-lots/${id}/qr`,
@@ -226,7 +234,7 @@ export const appApi = {
     post<{ id: string; docHash: string }>(`/bottling-lots/${lotId}/docs`, input),
   docs: (lotId: string) =>
     req<{
-      documents: { id: string; type: string; number: string | null; doc_hash: string; state: string; created_at: string | null }[];
+      documents: { id: string; type: string; number: string | null; doc_hash: string; state: string; created_at: string | null; revokedAt?: string | null; revokedReason?: string | null }[];
       wineAnalyses: { id: string; number: string | null; issuedAt: string | null; docHash: string; createdAt: string; source: { kind: string; id: string; label: string } }[];
     }>(`/bottling-lots/${lotId}/docs`),
   docDownloadUrl: (docId: string) => `/api/documents/${docId}/download`,
@@ -247,6 +255,12 @@ export const appApi = {
     post<{ revoked: boolean }>(`/events/${id}/revoke`, { reason }),
   invite: (eventId: string, actorId: string) =>
     post<{ token: string; expiresAt: string }>(`/events/${eventId}/invitations`, { actorId }),
+  revokeInvitation: (token: string) =>
+    post<{ revoked: boolean; already?: boolean }>("/invitations/revoke", { token }),
+  revokeDocument: (id: string, reason: string) =>
+    post<{ id: string; revoked: boolean; already?: boolean }>(`/documents/${encodeURIComponent(id)}/revoke`, { reason }),
+  revokeAnalysis: (id: string, reason: string) =>
+    post<{ id: string; revoked: boolean; already?: boolean }>(`/wine-analyses/${encodeURIComponent(id)}/revoke`, { reason }),
 
   // público
   herbario: () =>
@@ -283,11 +297,13 @@ export const appApi = {
     post<{ ok: boolean; state?: string; anomaly?: string | null; idempotent?: boolean }>(
       `/v/${encodeURIComponent(code)}/scan`, { scanId, ...(country ? { country } : {}) },
     ),
+  // GET 200 solo para invitaciones vigentes — expirada/revocada responde
+  // 410 con {error}, no un cuerpo con flags (alineado con el backend)
   invitation: (token: string) =>
     req<{
       event: { kind: string; description: string | null; lotRef: string };
       actor: { name: string; role: string };
-      expiresAt: string; expired: boolean; acknowledged: boolean; revoked: boolean;
+      expiresAt: string; acknowledged: boolean;
       notice: string;
     }>(`/invitations/${encodeURIComponent(token)}`),
   acknowledge: (token: string) =>

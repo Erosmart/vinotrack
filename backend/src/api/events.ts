@@ -3,13 +3,13 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { requireSession, newToken, sha256hex } from "../services/auth.js";
 import { payloadHash, fileHash } from "../services/hash.js";
-import {
-  txt,
+import { txt,
   badRequest,
   notFound,
   ownedActor,
   ownedLot,
   ownedWine,
+  dateStr,
 } from "./helpers.js";
 
 // ===== Documentos + eventos + invitaciones VINOTRACK_APP =====
@@ -30,12 +30,46 @@ function decodePdf(b64: string): Buffer | null {
   return buf;
 }
 
+/* ---------- cuotas por tenant ----------
+   Sin límites, una sola bodega llenaría el disco SQLite del servidor.
+   Valores de MVP ajustables por entorno; los conteos son por recurso y el
+   storage es global de la bodega (PDFs de documentos + análisis). */
+const quota = (env: string, dflt: number) =>
+  Math.max(1, Number(process.env[env]) || dflt);
+const MAX_DOCS_PER_LOT = () => quota("QUOTA_DOCS_PER_LOT", 50);
+const MAX_ANALYSES_PER_WINE = () => quota("QUOTA_ANALYSES_PER_WINE", 50);
+const MAX_EVENTS_PER_LOT = () => quota("QUOTA_EVENTS_PER_LOT", 100);
+const MAX_INVITES_PER_EVENT = () => quota("QUOTA_INVITES_PER_EVENT", 20);
+const MAX_STORAGE_BYTES = () => quota("QUOTA_STORAGE_BYTES", 500 * 1024 * 1024);
+
+function wineryStorageBytes(wineryId: string): number {
+  const row = db
+    .prepare(
+      `SELECT
+         (SELECT COALESCE(SUM(LENGTH(b.data)), 0) FROM doc_blob b
+           JOIN document d ON d.id = b.document_id
+           JOIN bottling_lot bl ON bl.id = d.bottling_lot_id
+           JOIN product p ON p.id = bl.product_id
+           WHERE p.winery_id = ?)
+       + (SELECT COALESCE(SUM(LENGTH(wb.data)), 0) FROM wine_analysis_blob wb
+           JOIN wine_analysis wa ON wa.id = wb.analysis_id
+           JOIN wine_lot wl ON wl.id = wa.wine_lot_id
+           WHERE wl.winery_id = ?) AS total`,
+    )
+    .get(wineryId, wineryId) as { total: number };
+  return row.total;
+}
+
+function storageExceeded(wineryId: string, extraBytes: number): boolean {
+  return wineryStorageBytes(wineryId) + extraBytes > MAX_STORAGE_BYTES();
+}
+
 const docSchema = z
   .object({
     type: z.enum(["vi1", "lab_analysis", "invoice", "conformity", "ig_cert", "remito"]),
     pdfBase64: z.string().min(16),
     number: txt(80).optional(),
-    issuedAt: txt(10).optional(),
+    issuedAt: dateStr.optional(),
   })
   .strict();
 
@@ -49,6 +83,14 @@ eventsRouter.post("/bottling-lots/:id/docs", (req, res, next) => {
     if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
     const buf = decodePdf(parsed.data.pdfBase64);
     if (!buf) return badRequest(res, "PDF inválido (magic %PDF-, máx. 2 MiB)");
+    const docCount = (
+      db.prepare(`SELECT COUNT(*) AS n FROM document WHERE bottling_lot_id = ?`)
+        .get(lot.id) as { n: number }
+    ).n;
+    if (docCount >= MAX_DOCS_PER_LOT())
+      return res.status(409).json({ error: `límite de ${MAX_DOCS_PER_LOT()} documentos por lote` });
+    if (storageExceeded(res.locals.wineryId, buf.length))
+      return res.status(409).json({ error: "cuota de almacenamiento de la bodega excedida" });
     const docId = `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const hash = fileHash(buf);
     db.exec("BEGIN IMMEDIATE");
@@ -75,6 +117,7 @@ eventsRouter.get("/bottling-lots/:id/docs", (req, res) => {
   const docs = db
     .prepare(
       `SELECT id, type, number, issued_at, doc_hash, state,
+              revoked_at, revoked_reason,
               COALESCE(created_at, '') AS created_at
        FROM document WHERE bottling_lot_id = ? ORDER BY rowid DESC`,
     )
@@ -93,7 +136,12 @@ eventsRouter.get("/bottling-lots/:id/docs", (req, res) => {
     )
     .all(lot.id, res.locals.wineryId) as Record<string, unknown>[];
   res.json({
-    documents: docs,
+    documents: docs.map((d) => ({
+      ...d,
+      state: d.revoked_at ? "revoked" : d.state,
+      revokedAt: d.revoked_at ?? null,
+      revokedReason: d.revoked_reason ?? null,
+    })),
     wineAnalyses: analyses.map((a) => ({
       id: a.id, type: "lab_analysis", number: a.number ?? null,
       issuedAt: a.issued_at ?? null, docHash: a.doc_hash,
@@ -127,13 +175,36 @@ eventsRouter.get("/documents/:id/download", (req, res) => {
     .send(Buffer.from(doc.doc_blob));
 });
 
+// Invalidación de un PDF subido por error: jamás borra el archivo ni su
+// hash (la evidencia de auditoría se preserva) — lo marca como revocado
+// con motivo. Idempotente.
+const docRevokeSchema = z.object({ reason: txt(300) }).strict();
+eventsRouter.post("/documents/:id/revoke", (req, res) => {
+  const parsed = docRevokeSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
+  const doc = db
+    .prepare(
+      `SELECT d.id, d.revoked_at FROM document d
+       JOIN bottling_lot bl ON bl.id = d.bottling_lot_id
+       JOIN product p ON p.id = bl.product_id
+       WHERE d.id = ? AND p.winery_id = ?`,
+    )
+    .get(req.params.id, res.locals.wineryId) as { id: string; revoked_at: string | null } | undefined;
+  if (!doc) return notFound(res, "documento");
+  if (doc.revoked_at) return res.json({ id: doc.id, revoked: true, already: true });
+  db.prepare(
+    `UPDATE document SET revoked_at = datetime('now'), revoked_reason = ?, state = 'revoked' WHERE id = ?`,
+  ).run(parsed.data.reason, doc.id);
+  res.json({ id: doc.id, revoked: true });
+});
+
 /* ---------- análisis de laboratorio del VINO (antes del embotellado) -- */
 
 const analysisSchema = z
   .object({
     pdfBase64: z.string().min(16),
     number: txt(80).optional(),
-    issuedAt: txt(10).optional(),
+    issuedAt: dateStr.optional(),
   })
   .strict();
 
@@ -145,6 +216,14 @@ eventsRouter.post("/wine-lots/:id/analysis", (req, res, next) => {
     if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
     const buf = decodePdf(parsed.data.pdfBase64);
     if (!buf) return badRequest(res, "PDF inválido (magic %PDF-, máx. 2 MiB)");
+    const analysisCount = (
+      db.prepare(`SELECT COUNT(*) AS n FROM wine_analysis WHERE wine_lot_id = ?`)
+        .get(wine.id as string) as { n: number }
+    ).n;
+    if (analysisCount >= MAX_ANALYSES_PER_WINE())
+      return res.status(409).json({ error: `límite de ${MAX_ANALYSES_PER_WINE()} análisis por vino` });
+    if (storageExceeded(res.locals.wineryId, buf.length))
+      return res.status(409).json({ error: "cuota de almacenamiento de la bodega excedida" });
     const id = `wa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const hash = fileHash(buf);
     db.exec("BEGIN IMMEDIATE");
@@ -170,7 +249,7 @@ eventsRouter.get("/wine-lots/:id/analyses", (req, res) => {
   if (!wine) return notFound(res, "vino");
   const rows = db
     .prepare(
-      `SELECT id, number, issued_at, doc_hash, created_at
+      `SELECT id, number, issued_at, doc_hash, created_at, revoked_at, revoked_reason
        FROM wine_analysis WHERE wine_lot_id = ? ORDER BY created_at DESC`,
     )
     .all(wine.id as string) as Record<string, unknown>[];
@@ -199,6 +278,25 @@ eventsRouter.get("/wine-analyses/:id/download", (req, res) => {
     .send(Buffer.from(a.blob));
 });
 
+// invalidación de un análisis subido por error — mismo criterio que docs
+eventsRouter.post("/wine-analyses/:id/revoke", (req, res) => {
+  const parsed = docRevokeSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
+  const a = db
+    .prepare(
+      `SELECT wa.id, wa.revoked_at FROM wine_analysis wa
+       JOIN wine_lot wl ON wl.id = wa.wine_lot_id
+       WHERE wa.id = ? AND wl.winery_id = ?`,
+    )
+    .get(req.params.id, res.locals.wineryId) as { id: string; revoked_at: string | null } | undefined;
+  if (!a) return notFound(res, "análisis");
+  if (a.revoked_at) return res.json({ id: a.id, revoked: true, already: true });
+  db.prepare(
+    `UPDATE wine_analysis SET revoked_at = datetime('now'), revoked_reason = ? WHERE id = ?`,
+  ).run(parsed.data.reason, a.id);
+  res.json({ id: a.id, revoked: true });
+});
+
 /* ---------- eventos de cadena (declarados por la bodega, nivel 1) ---- */
 
 const EVENT_KINDS = [
@@ -224,6 +322,12 @@ eventsRouter.post("/events", (req, res, next) => {
     if (!lot) return notFound(res, "lote");
     if (actorId && !ownedActor(actorId, res.locals.wineryId))
       return notFound(res, "actor");
+    const eventCount = (
+      db.prepare(`SELECT COUNT(*) AS n FROM chain_event WHERE bottling_lot_id = ?`)
+        .get(lotId) as { n: number }
+    ).n;
+    if (eventCount >= MAX_EVENTS_PER_LOT())
+      return res.status(409).json({ error: `límite de ${MAX_EVENTS_PER_LOT()} eventos por lote` });
     const id = `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const payload = { description, actorId: actorId ?? null, declaredBy: "bodega" };
     db.prepare(
@@ -321,6 +425,12 @@ eventsRouter.post("/events/:id/invitations", (req, res, next) => {
       return res.status(400).json({ error: "el evento ya está ligado a otro actor" });
     if (!ownedActor(parsed.data.actorId, res.locals.wineryId))
       return notFound(res, "actor");
+    const inviteCount = (
+      db.prepare(`SELECT COUNT(*) AS n FROM invitation WHERE event_id = ?`)
+        .get(ev.id) as { n: number }
+    ).n;
+    if (inviteCount >= MAX_INVITES_PER_EVENT())
+      return res.status(409).json({ error: `límite de ${MAX_INVITES_PER_EVENT()} invitaciones por evento` });
 
     const token = newToken();
     const expires = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
@@ -333,6 +443,30 @@ eventsRouter.post("/events/:id/invitations", (req, res, next) => {
   } catch (e) {
     next(e);
   }
+});
+
+// Revocación individual de UNA invitación sin revocar todo el evento.
+// El operador presenta el token que guardó al crearla — en DB solo vive su
+// hash, así que el token es la única referencia posible. Idempotente.
+const inviteRevokeSchema = z.object({ token: z.string().min(10).max(200) }).strict();
+eventsRouter.post("/invitations/revoke", requireSession, (req, res) => {
+  const parsed = inviteRevokeSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, "datos inválidos");
+  const inv = db
+    .prepare(
+      `SELECT i.token_hash, i.revoked FROM invitation i
+       JOIN chain_event e ON e.id = i.event_id
+       JOIN bottling_lot b ON b.id = e.bottling_lot_id
+       JOIN product p ON p.id = b.product_id
+       WHERE i.token_hash = ? AND p.winery_id = ?`,
+    )
+    .get(sha256hex(parsed.data.token), res.locals.wineryId) as
+    | { token_hash: string; revoked: number }
+    | undefined;
+  if (!inv) return notFound(res, "invitación");
+  if (inv.revoked === 1) return res.json({ revoked: true, already: true });
+  db.prepare(`UPDATE invitation SET revoked = 1 WHERE token_hash = ?`).run(inv.token_hash);
+  res.json({ revoked: true });
 });
 
 // Portal público de la invitación — mínima divulgación

@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import type * as sqlite from "node:sqlite";
+import { leafHash } from "./services/merkle.js";
 
 // node:sqlite es experimental en Node 24 y no figura en module.builtinModules:
 // vite/vitest no resuelven el especificador, así que se carga vía require
@@ -118,7 +119,8 @@ CREATE TABLE IF NOT EXISTS unit (
   state TEXT NOT NULL DEFAULT 'generated'
     CHECK (state IN ('generated','active','scanned','opened','voided','suspicious')),
   first_scan_at TEXT,
-  scan_count INTEGER NOT NULL DEFAULT 0
+  scan_count INTEGER NOT NULL DEFAULT 0,
+  serial INTEGER              -- posición de generación persistente (1..n)
 );
 
 -- eventos de cadena: cada uno apunta al lote (spec §2 paso 8)
@@ -174,6 +176,8 @@ CREATE TABLE IF NOT EXISTS operator (
   winery_id TEXT NOT NULL REFERENCES winery(id),
   email TEXT NOT NULL UNIQUE,
   pass_hash TEXT NOT NULL,          -- scrypt$N$r$p$salt$hash
+  role TEXT NOT NULL DEFAULT 'operator'
+    CHECK (role IN ('admin','operator')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -268,7 +272,112 @@ ensureColumn("operator", "disabled_at", "disabled_at TEXT");
 // document no tenía created_at en el esquema base — ALTER no admite
 // defaults no constantes, así que las altas lo fijan con datetime('now').
 ensureColumn("document", "created_at", "created_at TEXT");
+// invalidación de PDFs subidos por error: nunca se borran (el hash es
+// evidencia de auditoría) pero quedan marcados como revocados con motivo
+ensureColumn("document", "revoked_at", "revoked_at TEXT");
+ensureColumn("document", "revoked_reason", "revoked_reason TEXT");
+ensureColumn("wine_analysis", "revoked_at", "revoked_at TEXT");
+ensureColumn("wine_analysis", "revoked_reason", "revoked_reason TEXT");
+// roles mínimos: la primera cuenta de cada bodega es admin y es la única
+// que gestiona operadores. SQLite no permite ALTER con CHECK — el valor se
+// valida en la capa de aplicación.
+ensureColumn("operator", "role", "role TEXT NOT NULL DEFAULT 'operator'");
+ensureColumn("unit", "serial", "serial INTEGER");
+ensureColumn("wine_lot", "volume_liters", "volume_liters REAL");
 db.exec(
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_event_scanid
    ON scan_event(scan_id) WHERE scan_id IS NOT NULL`,
 );
+
+// Secuencias monotónicas por bodega/tipo/año: el contador jamás retrocede,
+// así que borrar un borrador no reutiliza números y dos procesos no pisan
+// la misma asignación (siempre dentro de BEGIN IMMEDIATE).
+db.exec(`
+CREATE TABLE IF NOT EXISTS seq_counter (
+  winery_id TEXT NOT NULL,
+  kind TEXT NOT NULL,       -- prefijo del id: 'C' cosecha, 'V' vino, 'L' embotellado
+  year INTEGER NOT NULL,
+  next INTEGER NOT NULL,
+  PRIMARY KEY (winery_id, kind, year)
+)`);
+
+// ---- migraciones de datos: una sola ejecución, registradas en schema_meta ----
+
+db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+
+function migrationDone(key: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM schema_meta WHERE key = ?`).get(key);
+}
+function markMigration(key: string) {
+  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)`)
+    .run(key, new Date().toISOString());
+}
+
+// 1) Operadores pre-roles: el operador más antiguo de cada bodega pasa a
+//    admin UNA vez; sin él nadie podría gestionar operadores. Se corre una
+//    sola vez para no re-promover cuentas después de una baja intencional.
+if (!migrationDone("m1_operator_roles")) {
+  db.exec(`
+    UPDATE operator SET role = 'admin'
+    WHERE id IN (
+      SELECT o.id FROM operator o
+      WHERE NOT EXISTS (
+        SELECT 1 FROM operator older
+        WHERE older.winery_id = o.winery_id
+          AND (older.created_at < o.created_at
+               OR (older.created_at = o.created_at AND older.id < o.id))
+      )
+    )`);
+  markMigration("m1_operator_roles");
+}
+
+// 2) Seriales persistentes: se derivan del propio id de unidad
+//    (unt-<lote>-NNNNN, sufijo numérico zero-padded). Si el formato no
+//    matchea, se numera por orden de rowid dentro del lote.
+if (!migrationDone("m2_unit_serials")) {
+  const rows = db
+    .prepare(`SELECT id, bottling_lot_id, rowid AS rid FROM unit WHERE serial IS NULL ORDER BY bottling_lot_id, rowid`)
+    .all() as { id: string; bottling_lot_id: string; rid: number }[];
+  const upd = db.prepare(`UPDATE unit SET serial = ? WHERE id = ?`);
+  const perLot = new Map<string, number>();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const r of rows) {
+      const m = /-(\d+)$/.exec(r.id);
+      let serial = m ? parseInt(m[1], 10) : 0;
+      if (!serial) serial = (perLot.get(r.bottling_lot_id) ?? 0) + 1;
+      perLot.set(r.bottling_lot_id, serial);
+      upd.run(serial, r.id);
+    }
+    markMigration("m2_unit_serials");
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+// 3) code_hash legacy: antes de la corrección Merkle la columna guardaba
+//    SHA-256 simple del código en vez de la hoja domain-separated. El valor
+//    es DERIVADO (no forma parte de ningún compromiso — la raíz se calcula
+//    del código bruto), así que normalizarlo es seguro incluso en lotes
+//    cerrados: la verificación recomputa siempre la hoja del código bruto y
+//    la raíz comprometida jamás se reescribe.
+if (!migrationDone("m3_unit_codehash")) {
+  const rows = db
+    .prepare(`SELECT id, code, code_hash FROM unit`)
+    .all() as { id: string; code: string; code_hash: string }[];
+  const upd = db.prepare(`UPDATE unit SET code_hash = ? WHERE id = ?`);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const r of rows) {
+      const correct = leafHash(r.code);
+      if (r.code_hash !== correct) upd.run(correct, r.id);
+    }
+    markMigration("m3_unit_codehash");
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}

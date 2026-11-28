@@ -4,7 +4,7 @@ import { db } from "../db.js";
 import { requireSession } from "../services/auth.js";
 import { generateCodes, codeHash } from "../services/codes.js";
 import { merkleRoot } from "../services/merkle.js";
-import { payloadHash } from "../services/hash.js";
+import { batchIdHash, payloadHash } from "../services/hash.js";
 import { unitUrl, lotUrl, qrPng } from "../services/qr.js";
 import {
   txt,
@@ -19,7 +19,8 @@ import {
   buildLotSnapshot,
   snapshotHash,
   publicLot,
-  nextSeqId,
+  allocateSeqId,
+  dateStr,
   type LotDb,
 } from "./helpers.js";
 
@@ -29,13 +30,6 @@ import {
 export const lotsRouter = Router();
 lotsRouter.use(["/harvest-lots", "/wine-lots", "/bottling-lots"], requireSession);
 
-const isDate = (s: string) => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (!m) return false;
-  const d = new Date(`${s}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-};
-const dateStr = txt(10).refine(isDate, "fecha inválida YYYY-MM-DD");
 
 /* ---------- cosechas ---------- */
 
@@ -99,6 +93,41 @@ lotsRouter.get("/harvest-lots/:id", (req, res) => {
   });
 });
 
+// Corrección de errores de carga de una cosecha (kg, fecha, brix).
+// La finca y la cepa son identidad de la procedencia — no se reescriben:
+// un error ahí exige dar de baja el dato y crear uno correcto. Los snapshots
+// de embotellados cerrados citan cepa/finca congeladas y no se afectan.
+const harvestPatchSchema = z
+  .object({
+    kg: z.number().positive().max(1_000_000).optional(),
+    deliveredOn: dateStr.optional(),
+    brix: z.union([z.number().min(0).max(50), z.null()]).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, "sin cambios");
+
+lotsRouter.patch("/harvest-lots/:id", (req, res) => {
+  const parsed = harvestPatchSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
+  const owned = ownedHarvest(req.params.id, res.locals.wineryId);
+  if (!owned) return notFound(res, "cosecha");
+  const updates: [string, number | string | null][] = [];
+  if (parsed.data.kg !== undefined) updates.push(["kg", parsed.data.kg]);
+  if (parsed.data.deliveredOn !== undefined) updates.push(["delivered_at", parsed.data.deliveredOn]);
+  if (parsed.data.brix !== undefined) updates.push(["brix", parsed.data.brix]);
+  if (!updates.length) return badRequest(res, "sin cambios");
+  db.prepare(
+    `UPDATE harvest_lot SET ${updates.map(([col]) => `${col} = ?`).join(", ")} WHERE id = ?`,
+  ).run(...updates.map(([, value]) => value), req.params.id);
+  const row = db
+    .prepare(`SELECT id, farm_id, cepa_id, kg, delivered_at, brix FROM harvest_lot WHERE id = ?`)
+    .get(req.params.id) as Record<string, unknown>;
+  res.json({
+    id: row.id, farmId: row.farm_id, cepaId: row.cepa_id,
+    kg: row.kg, deliveredOn: row.delivered_at, brix: row.brix ?? null,
+  });
+});
+
 lotsRouter.post("/harvest-lots", (req, res) => {
   const parsed = harvestSchema.safeParse(req.body);
   if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
@@ -109,11 +138,21 @@ lotsRouter.post("/harvest-lots", (req, res) => {
     return res.status(400).json({ error: "la cosecha requiere un actor de rol 'farm'" });
   const cepa = db.prepare(`SELECT id FROM cepa WHERE id = ?`).get(cepaId);
   if (!cepa) return notFound(res, "cepa");
-  const id = nextSeqId("harvest_lot", "id", `C-${new Date().getFullYear()}-`);
-  db.prepare(
-    `INSERT INTO harvest_lot (id, farm_id, cepa_id, kg, delivered_at, brix)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(id, farmId, cepaId, kg, deliveredOn, brix ?? null);
+  // id asignado DENTRO de la transacción: el contador por bodega jamás
+  // retrocede ni se pisa entre escritores concurrentes.
+  db.exec("BEGIN IMMEDIATE");
+  let id: string;
+  try {
+    id = allocateSeqId(res.locals.wineryId, "C");
+    db.prepare(
+      `INSERT INTO harvest_lot (id, farm_id, cepa_id, kg, delivered_at, brix)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(id, farmId, cepaId, kg, deliveredOn, brix ?? null);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
   res.status(201).json({ id, farmId, cepaId, kg, deliveredOn, brix: brix ?? null });
 });
 
@@ -123,6 +162,7 @@ const wineSchema = z
   .object({
     vessel: txt(80),
     startedOn: dateStr.optional(),
+    volumeLiters: z.number().positive().max(10_000_000).optional(),
     sources: sourcesSchema,
   })
   .strict();
@@ -137,9 +177,38 @@ function insertWineSources(wineId: string, sources: { id: string; pct: number }[
   }
 }
 
+// Litros de un vino ya comprometidos en embotellados cerrados (o peor:
+// retirados — el vino embotellado no vuelve al tanque). Los borradores no
+// consumen porque todavía pueden eliminarse sin efecto físico.
+function wineConsumedLiters(wineId: string, excludeLotId?: string): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(b.actual_qty * p.format_ml * bs.pct / 100.0 / 1000.0), 0) AS liters
+       FROM bottling_lot_source bs
+       JOIN bottling_lot b ON b.id = bs.bottling_lot_id
+       JOIN product p ON p.id = b.product_id
+       WHERE bs.wine_lot_id = ?
+         AND b.state IN ('closed','anchored','exported','recalled')
+         AND b.actual_qty IS NOT NULL
+         AND b.id != COALESCE(?, '')`,
+    )
+    .get(wineId, excludeLotId ?? null) as { liters: number };
+  return row.liters;
+}
+
+function wineBalance(wineId: string, volumeLiters: number | null) {
+  const consumed = wineConsumedLiters(wineId);
+  return {
+    volumeLiters,
+    consumedLiters: Math.round(consumed * 1000) / 1000,
+    availableLiters:
+      volumeLiters === null ? null : Math.round((volumeLiters - consumed) * 1000) / 1000,
+  };
+}
+
 lotsRouter.get("/wine-lots", (req, res) => {
   const rows = db
-    .prepare(`SELECT id, vessel, started_at FROM wine_lot WHERE winery_id = ? ORDER BY id DESC`)
+    .prepare(`SELECT id, vessel, started_at, volume_liters FROM wine_lot WHERE winery_id = ? ORDER BY id DESC`)
     .all(res.locals.wineryId) as Record<string, unknown>[];
   const srcStmt = db.prepare(
     `SELECT harvest_lot_id AS id, pct FROM wine_lot_source WHERE wine_lot_id = ?`,
@@ -147,6 +216,7 @@ lotsRouter.get("/wine-lots", (req, res) => {
   res.json(
     rows.map((r) => ({
       id: r.id, vessel: r.vessel, startedOn: r.started_at ?? null,
+      ...wineBalance(r.id as string, (r.volume_liters as number | null) ?? null),
       sources: srcStmt.all(r.id as string),
     })),
   );
@@ -184,6 +254,7 @@ lotsRouter.get("/wine-lots/:id", (req, res) => {
     id: wine.id,
     vessel: wine.vessel,
     startedOn: wine.started_at ?? null,
+    ...wineBalance(wine.id as string, (wine.volume_liters as number | null) ?? null),
     sources: sources.map((s) => ({
       id: s.id, pct: s.pct, kg: s.kg, deliveredOn: s.delivered_at,
       cepa: s.cepa, farm: s.farm,
@@ -195,16 +266,62 @@ lotsRouter.get("/wine-lots/:id", (req, res) => {
   });
 });
 
+// Corrección de metadatos del vino (recipiente, fecha, volumen declarado).
+// No reescribe la procedencia: las fuentes de mezcla son inmutables porque
+// los snapshots de embotellado las citan; un error de fuentes exige crear
+// un vino nuevo. El volumen solo puede corregirse hacia un valor que siga
+// cubriendo lo ya consumido en embotellados cerrados.
+const winePatchSchema = z
+  .object({
+    vessel: txt(80).optional(),
+    startedOn: z.union([dateStr, z.null()]).optional(),
+    volumeLiters: z.union([z.number().positive().max(10_000_000), z.null()]).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, "sin cambios");
+
+lotsRouter.patch("/wine-lots/:id", (req, res) => {
+  const parsed = winePatchSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
+  const wine = ownedWine(req.params.id, res.locals.wineryId);
+  if (!wine) return notFound(res, "vino");
+  const updates: [string, string | number | null][] = [];
+  if (parsed.data.vessel !== undefined) updates.push(["vessel", parsed.data.vessel]);
+  if (parsed.data.startedOn !== undefined) updates.push(["started_at", parsed.data.startedOn]);
+  if (parsed.data.volumeLiters !== undefined) {
+    if (parsed.data.volumeLiters !== null) {
+      const consumed = wineConsumedLiters(wine.id as string);
+      if (parsed.data.volumeLiters < consumed - 1e-9)
+        return res.status(409).json({
+          error: `el volumen no puede ser menor que lo ya embotellado (${Math.round(consumed * 1000) / 1000} L)`,
+        });
+    }
+    updates.push(["volume_liters", parsed.data.volumeLiters]);
+  }
+  if (!updates.length) return badRequest(res, "sin cambios");
+  db.prepare(
+    `UPDATE wine_lot SET ${updates.map(([col]) => `${col} = ?`).join(", ")} WHERE id = ?`,
+  ).run(...updates.map(([, value]) => value), wine.id as string);
+  const row = ownedWine(wine.id as string, res.locals.wineryId) as Record<string, unknown>;
+  res.json({
+    id: row.id,
+    vessel: row.vessel,
+    startedOn: row.started_at ?? null,
+    ...wineBalance(row.id as string, (row.volume_liters as number | null) ?? null),
+  });
+});
+
 lotsRouter.post("/wine-lots", (req, res) => {
   const parsed = wineSchema.safeParse(req.body);
   if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
-  const { vessel, startedOn, sources } = parsed.data;
-  const id = nextSeqId("wine_lot", "id", `V-${new Date().getFullYear()}-`);
+  const { vessel, startedOn, volumeLiters, sources } = parsed.data;
+  let id = "";
   try {
     db.exec("BEGIN IMMEDIATE");
+    id = allocateSeqId(res.locals.wineryId, "V");
     db.prepare(
-      `INSERT INTO wine_lot (id, winery_id, vessel, started_at) VALUES (?, ?, ?, ?)`,
-    ).run(id, res.locals.wineryId, vessel, startedOn ?? null);
+      `INSERT INTO wine_lot (id, winery_id, vessel, started_at, volume_liters) VALUES (?, ?, ?, ?, ?)`,
+    ).run(id, res.locals.wineryId, vessel, startedOn ?? null, volumeLiters ?? null);
     insertWineSources(id, sources, res.locals.wineryId);
     db.exec("COMMIT");
   } catch (e) {
@@ -213,7 +330,7 @@ lotsRouter.post("/wine-lots", (req, res) => {
     if (msg.includes("source:")) return notFound(res, "cosecha fuente");
     throw e;
   }
-  res.status(201).json({ id, vessel, startedOn: startedOn ?? null, sources });
+  res.status(201).json({ id, vessel, startedOn: startedOn ?? null, volumeLiters: volumeLiters ?? null, sources });
 });
 
 /* ---------- embotellado ---------- */
@@ -305,18 +422,47 @@ lotsRouter.get("/bottling-lots", (req, res) => {
   );
 });
 
+// valida que un vino tenga volumen suficiente para un embotellado. Solo
+// aplica cuando el vino declaró volumen; null = sin control (datos legacy).
+// Devuelve el mensaje de error o null si está bien.
+function volumeViolation(
+  wineRow: Record<string, unknown>,
+  neededLiters: number,
+  excludeLotId?: string,
+): string | null {
+  const volume = wineRow.volume_liters as number | null;
+  if (volume === null || volume === undefined) return null;
+  const available = volume - wineConsumedLiters(wineRow.id as string, excludeLotId);
+  // tolerancia de redondeo flotante en ml
+  if (neededLiters > available + 1e-6) {
+    return `volumen insuficiente en ${wineRow.vessel || wineRow.id}: ` +
+      `necesita ${Math.round(neededLiters * 1000) / 1000} L, ` +
+      `disponibles ${Math.round(available * 1000) / 1000} L de ${volume} L`;
+  }
+  return null;
+}
+
 lotsRouter.post("/bottling-lots", (req, res) => {
   const parsed = bottlingSchema.safeParse(req.body);
   if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
   const { productId, vintage, plannedQty, bottledOn, sources, nutrition, materials } = parsed.data;
   const prod = db
-    .prepare(`SELECT id FROM product WHERE id = ? AND winery_id = ?`)
-    .get(productId, res.locals.wineryId);
+    .prepare(`SELECT id, format_ml FROM product WHERE id = ? AND winery_id = ?`)
+    .get(productId, res.locals.wineryId) as { id: string; format_ml: number } | undefined;
   if (!prod) return notFound(res, "producto");
-  const year = new Date().getFullYear();
-  const id = nextSeqId("bottling_lot", "id", `L-${year}-`);
+  // validación temprana de balance de masa con lo planificado: avisa antes
+  // de trabajar el borrador; el cierre vuelve a validar con la cantidad real
+  for (const s of sources) {
+    const w = ownedWine(s.id, res.locals.wineryId);
+    if (!w) return notFound(res, "vino fuente");
+    const needed = (plannedQty * prod.format_ml * s.pct) / 100 / 1000;
+    const violation = volumeViolation(w, needed);
+    if (violation) return res.status(409).json({ error: violation });
+  }
+  let id = "";
   try {
     db.exec("BEGIN IMMEDIATE");
+    id = allocateSeqId(res.locals.wineryId, "L");
     db.prepare(
       `INSERT INTO bottling_lot (id, product_id, planned_qty, bottled_at, vintage, state, nutrition_json, dry_materials_json)
        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`,
@@ -357,6 +503,11 @@ lotsRouter.get("/bottling-lots/:id", (req, res) => {
     dataHash: lot.data_hash,
     merkleRoot: lot.merkle_root,
     snapshot: lot.snapshot_json ? JSON.parse(lot.snapshot_json) : null,
+    // insumos secos declarados al crear el borrador (corcho/botella/etiqueta)
+    // — privados, nunca entran al snapshot público.
+    materials: lot.dry_materials_json
+      ? (JSON.parse(lot.dry_materials_json) as Record<string, string>)
+      : null,
   });
 });
 
@@ -396,15 +547,13 @@ lotsRouter.get("/bottling-lots/:id/units", (req, res) => {
     stateFilter = "state = ?";
     rowParams.push(state);
   }
+  // serial es una columna persistente asignada al generar — nunca depende
+  // del rowid físico de SQLite (VACUUM/restore no renumera la etiqueta).
   const rows = db
     .prepare(
-      `WITH numbered AS (
-         SELECT id, code, code_hash, state, first_scan_at, scan_count,
-                ROW_NUMBER() OVER (ORDER BY rowid) AS serial
-         FROM unit WHERE bottling_lot_id = ?
-       )
-       SELECT id, code, code_hash, state, first_scan_at, scan_count, serial
-       FROM numbered WHERE ${stateFilter} ORDER BY serial LIMIT ? OFFSET ?`,
+      `SELECT id, code, code_hash, state, first_scan_at, scan_count, serial
+       FROM unit WHERE bottling_lot_id = ? AND ${stateFilter}
+       ORDER BY serial LIMIT ? OFFSET ?`,
     )
     .all(...rowParams, limit, offset) as Record<string, unknown>[];
   res.json({
@@ -430,6 +579,22 @@ lotsRouter.delete("/bottling-lots/:id", (req, res, next) => {
     if (!lot) return notFound(res, "lote");
     if (lot.state !== "draft" || lot.published === 1)
       return res.status(409).json({ error: "solo se elimina un borrador no publicado" });
+    // Un borrador nunca publicado no tiene huella pública, pero una
+    // invitación ACUSADA es interacción externa registrada: un tercero actuó
+    // sobre datos de este lote y esa huella no se borra en silencio.
+    // Documentos, eventos e invitaciones sin acuse son datos internos del
+    // borrador y se eliminan con él.
+    const acked = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM invitation
+         WHERE acknowledged_at IS NOT NULL
+           AND event_id IN (SELECT id FROM chain_event WHERE bottling_lot_id = ?)`,
+      )
+      .get(lot.id) as { n: number };
+    if (acked.n > 0)
+      return res.status(409).json({
+        error: "el borrador tiene acuses externos registrados — no se elimina; revoque los eventos en cambio",
+      });
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare(
@@ -492,13 +657,18 @@ lotsRouter.post("/bottling-lots/:id/codes", (req, res) => {
   const count = Math.ceil(lot.planned_qty * CODE_OVERAGE);
   const codes = generateCodes(lot.planned_qty, 2);
   const ins = db.prepare(
-    `INSERT INTO unit (id, bottling_lot_id, code, code_hash, state)
-     VALUES (?, ?, ?, ?, 'generated')`,
+    `INSERT INTO unit (id, bottling_lot_id, code, code_hash, state, serial)
+     VALUES (?, ?, ?, ?, 'generated', ?)`,
   );
   db.exec("BEGIN IMMEDIATE");
   try {
     codes.slice(0, count).forEach((code, i) => {
-      ins.run(`unt-${lot.id}-${String(i + 1).padStart(5, "0")}`, lot.id, code, codeHash(code));
+      // serial persistente: la etiqueta impresa y el cierre (primeras
+      // actualQty por serial) no dependen jamás del rowid físico.
+      ins.run(
+        `unt-${lot.id}-${String(i + 1).padStart(5, "0")}`,
+        lot.id, code, codeHash(code), i + 1,
+      );
     });
     db.exec("COMMIT");
   } catch (e) {
@@ -531,9 +701,29 @@ lotsRouter.post("/bottling-lots/:id/close", (req, res, next) => {
     if (actualQty > lot.planned_qty)
       return res.status(400).json({ error: `actualQty no puede superar lo planificado (${lot.planned_qty})` });
 
+    // activación estrictamente por serial persistente de generación —
+    // coincide con el orden de impresión de las etiquetas.
     const units = db
-      .prepare(`SELECT id, code, code_hash FROM unit WHERE bottling_lot_id = ? ORDER BY rowid`)
+      .prepare(`SELECT id, code, code_hash FROM unit WHERE bottling_lot_id = ? ORDER BY serial`)
       .all(lot.id) as { id: string; code: string; code_hash: string }[];
+
+    // Balance de masa: los litros REALES del cierre no pueden exceder el
+    // volumen declarado de cada vino fuente descontando lo ya consumido por
+    // otros embotellados cerrados. Vinos sin volumen declarado (legacy) no
+    // bloquean — la próxima corrección de volumen queda acotada por PATCH.
+    const srcs = db
+      .prepare(
+        `SELECT bs.wine_lot_id AS id, bs.pct FROM bottling_lot_source bs
+         WHERE bs.bottling_lot_id = ?`,
+      )
+      .all(lot.id) as { id: string; pct: number }[];
+    for (const s of srcs) {
+      const w = ownedWine(s.id, res.locals.wineryId);
+      if (!w) continue; // fuente histórica borrada no aplica — no bloquea cierre
+      const needed = (actualQty * lot.product_format_ml * s.pct) / 100 / 1000;
+      const violation = volumeViolation(w, needed, lot.id);
+      if (violation) return res.status(409).json({ error: violation });
+    }
 
     const w = db.prepare(`SELECT legal_name FROM winery WHERE id = ?`).get(lot.winery_id) as { legal_name: string };
     const snap = buildLotSnapshot({
@@ -640,7 +830,11 @@ lotsRouter.get("/bottling-lots/:id/anchor-handoff", (req, res) => {
   res.json({
     network: "testnet",
     function: "register_batch",
-    batchId: codeHash(lot.id), // hash de 32 bytes — el id legible va aparte
+    // SHA-256 simple del id legible (sin dominio Merkle) — es la derivación
+    // que espera expectedBatch al verificar register_batch on-chain
+    // (docs/vector-lote-v1.json). Usar codeHash/leafHash aquí producía un
+    // batchId incompatible que ninguna evidencia podía validar.
+    batchId: batchIdHash(lot.id),
     lot: lot.id,
     dataHash: lot.data_hash,
     merkleRoot: lot.merkle_root ?? null,
@@ -659,19 +853,25 @@ const csvCell = (v: unknown) => {
   return `"${s.replace(/"/g, '""')}"`;
 };
 
+// CSV de códigos. Por defecto exporta las unidades IMPRIMIBLES (todas menos
+// las anuladas en el cierre) — es el artefacto que va a la imprenta.
+// ?includeVoided=1 agrega las anuladas para control/destrucción de
+// excedentes, claramente marcadas en la columna state.
 lotsRouter.get("/bottling-lots/:id/codes.csv", (req, res) => {
   const lot = ownedLot(req.params.id, res.locals.wineryId);
   if (!lot) return notFound(res, "lote");
+  const includeVoided = req.query.includeVoided === "1";
   const units = db
     .prepare(
-      `SELECT code, state, ROW_NUMBER() OVER (ORDER BY rowid) AS seq
-       FROM unit WHERE bottling_lot_id = ? ORDER BY rowid`,
+      `SELECT code, state, serial FROM unit
+       WHERE bottling_lot_id = ? ${includeVoided ? "" : "AND state != 'voided'"}
+       ORDER BY serial`,
     )
-    .all(lot.id) as { code: string; state: string; seq: number }[];
+    .all(lot.id) as { code: string; state: string; serial: number }[];
   const lines = ["serial,code,url,state"];
   for (const u of units) {
     // URL absoluta con PUBLIC_BASE_URL — escaneable tal cual desde el CSV
-    lines.push([u.seq, u.code, unitUrl(u.code), u.state].map(csvCell).join(","));
+    lines.push([u.serial, u.code, unitUrl(u.code), u.state].map(csvCell).join(","));
   }
   res
     .set({
@@ -702,26 +902,51 @@ lotsRouter.get("/bottling-lots/:id/qr", async (req, res, next) => {
 });
 
 // Etiquetas QR imprimibles: grilla fija 3×3 por hoja A4. ?page= elige el
-// grupo de unidades; ?per= acota a 1..9 etiquetas por hoja. Lote sin
-// seriales → una etiqueta de ficha pública, nunca un PDF vacío.
+// grupo de unidades; ?per= acota a 1..9 etiquetas por hoja.
+// Solo unidades IMPRIMIBLES: las anuladas en el cierre (voided) jamás van a
+// una etiqueta física — su control de destrucción es el CSV con
+// includeVoided=1. Antes del cierre todas las generadas son imprimibles.
+// Lote sin seriales → una etiqueta de ficha pública, nunca un PDF vacío.
+// Página fuera de rango en un lote serializado → 404 explícito (jamás una
+// hoja con el QR del lote disfrazada de página de unidades).
 lotsRouter.get("/bottling-lots/:id/qr.pdf", async (req, res, next) => {
   try {
     const lot = ownedLot(req.params.id, res.locals.wineryId);
     if (!lot) return notFound(res, "lote");
     const PDFDocument = (await import("pdfkit")).default;
-    const page = Number.isInteger(Number(req.query.page)) && Number(req.query.page) >= 1
-      ? Math.floor(Number(req.query.page)) : 1;
-    const per = Number.isInteger(Number(req.query.per)) && Number(req.query.per) >= 1
-      ? Math.min(Math.floor(Number(req.query.per)), 9) : 9;
+    // validación estricta: page/per inválidos → 400 (contrato OpenAPI),
+    // nunca corrección silenciosa que imprima hojas distintas de las pedidas
+    const rawPage = req.query.page;
+    const rawPer = req.query.per;
+    if (rawPage !== undefined && (!/^\d+$/.test(String(rawPage)) || Number(rawPage) < 1))
+      return badRequest(res, "page debe ser un entero ≥ 1");
+    if (rawPer !== undefined && (!/^\d+$/.test(String(rawPer)) || Number(rawPer) < 1 || Number(rawPer) > 9))
+      return badRequest(res, "per debe ser un entero entre 1 y 9");
+    const page = rawPage !== undefined ? Math.floor(Number(rawPage)) : 1;
+    const per = rawPer !== undefined ? Math.floor(Number(rawPer)) : 9;
     const offset = (page - 1) * per;
     const units = db
       .prepare(
-        `SELECT code FROM unit WHERE bottling_lot_id = ? ORDER BY rowid LIMIT ? OFFSET ?`,
+        `SELECT code, serial FROM unit
+         WHERE bottling_lot_id = ? AND state != 'voided'
+         ORDER BY serial LIMIT ? OFFSET ?`,
       )
-      .all(lot.id, per, offset) as { code: string }[];
+      .all(lot.id, per, offset) as { code: string; serial: number }[];
     const total = (
+      db.prepare(
+        `SELECT COUNT(*) AS n FROM unit WHERE bottling_lot_id = ? AND state != 'voided'`,
+      ).get(lot.id) as { n: number }
+    ).n;
+    const totalAll = (
       db.prepare(`SELECT COUNT(*) AS n FROM unit WHERE bottling_lot_id = ?`).get(lot.id) as { n: number }
     ).n;
+
+    // lote serializado pero página fuera de rango → error honesto, no una
+    // etiqueta de ficha pública disfrazada
+    if (totalAll > 0 && total > 0 && units.length === 0)
+      return res.status(404).json({
+        error: `página fuera de rango — el lote tiene ${Math.ceil(total / per)} hoja(s) de ${per} etiquetas`,
+      });
 
     const doc = new PDFDocument({ size: "A4", margin: 36, autoFirstPage: false });
     const chunks: Buffer[] = [];
@@ -746,7 +971,7 @@ lotsRouter.get("/bottling-lots/:id/qr.pdf", async (req, res, next) => {
     doc.moveDown(0.3);
 
     const labels: { url: string; caption: string }[] = units.length
-      ? units.map((u) => ({ url: unitUrl(u.code), caption: u.code }))
+      ? units.map((u) => ({ url: unitUrl(u.code), caption: `#${u.serial} · ${u.code}` }))
       : [{ url: lotUrl(lot.id), caption: lot.id }];
     for (let i = 0; i < labels.length; i++) {
       const col = i % cols;
@@ -759,7 +984,7 @@ lotsRouter.get("/bottling-lots/:id/qr.pdf", async (req, res, next) => {
     }
     doc.fontSize(8).text(
       units.length
-        ? `Página ${page} · ${total} unidades en total · dominio: ${process.env.PUBLIC_BASE_URL ?? "(sin configurar)"}`
+        ? `Página ${page} · ${total} etiquetas imprimibles · dominio: ${process.env.PUBLIC_BASE_URL ?? "(sin configurar)"}`
         : "Lote sin seriales: QR de la ficha pública /l/.",
       { align: "center" },
     );

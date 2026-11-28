@@ -13,15 +13,17 @@ import {
   setSessionCookie,
   clearSessionCookie,
   requireSession,
+  requireAdmin,
   loginLimiter,
   registerLimiter,
   newToken,
   sha256hex,
   SESSION_COOKIE,
   SESSION_TTL_MS,
+  DUMMY_PASS_HASH,
 } from "../services/auth.js";
 import { txt, badRequest, notFound } from "./helpers.js";
-import { g1Config } from "../services/g1.js";
+import { resolveG1 } from "../services/g1.js";
 
 // ===== Auth VINOTRACK_APP: alta de bodega+operador+sesión atómica =====
 export const authRouter = Router();
@@ -73,8 +75,10 @@ authRouter.post("/wineries", registerLimiter, async (req, res, next) => {
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare(`INSERT INTO winery (id, legal_name) VALUES (?, ?)`).run(wineryId, name);
+      // el primer operador de la bodega es admin: único rol que gestiona
+      // operadores y perfil sensible
       db.prepare(
-        `INSERT INTO operator (id, winery_id, email, pass_hash) VALUES (?, ?, ?, ?)`,
+        `INSERT INTO operator (id, winery_id, email, pass_hash, role) VALUES (?, ?, ?, ?, 'admin')`,
       ).run(opId, wineryId, norm, passHash);
       // sesión DENTRO de la misma transacción: alta realmente atómica
       db.prepare(
@@ -91,7 +95,7 @@ authRouter.post("/wineries", registerLimiter, async (req, res, next) => {
     setSessionCookie(res, token);
     res.status(201).json({
       winery: { id: wineryId, name },
-      operator: { id: opId, email: norm },
+      operator: { id: opId, email: norm, role: "admin" },
     });
   } catch (e) {
     next(e);
@@ -104,14 +108,17 @@ authRouter.post("/session", loginLimiter, async (req, res, next) => {
     if (!parsed.success) return badRequest(res, "datos inválidos");
     const norm = normalizeEmail(parsed.data.email);
     const op = db
-      .prepare(`SELECT id, winery_id, pass_hash, disabled_at FROM operator WHERE email = ?`)
+      .prepare(`SELECT id, winery_id, pass_hash, disabled_at, role FROM operator WHERE email = ?`)
       .get(norm) as
-      | { id: string; winery_id: string; pass_hash: string; disabled_at: string | null }
+      | { id: string; winery_id: string; pass_hash: string; disabled_at: string | null; role: string }
       | undefined;
     // MISMA respuesta para email inexistente, operador deshabilitado y
-    // password incorrecta: no se filtra qué falló.
-    const ok =
-      op && !op.disabled_at && (await verifyPassword(parsed.data.password, op.pass_hash));
+    // password incorrecta: no se filtra qué falló. Además el scrypt corre
+    // SIEMPRE — contra el hash real o contra uno dummy — para que el tiempo
+    // de respuesta no delate si el email existe.
+    const targetHash = op && !op.disabled_at ? op.pass_hash : DUMMY_PASS_HASH;
+    const valid = await verifyPassword(parsed.data.password, targetHash);
+    const ok = op && !op.disabled_at && valid;
     if (!ok) return res.status(401).json({ error: "credenciales inválidas" });
 
     const token = createSession(op.id, op.winery_id);
@@ -121,7 +128,7 @@ authRouter.post("/session", loginLimiter, async (req, res, next) => {
       .get(op.winery_id) as { legal_name: string };
     res.json({
       winery: { id: op.winery_id, name: w.legal_name },
-      operator: { id: op.id, email: norm },
+      operator: { id: op.id, email: norm, role: op.role },
     });
   } catch (e) {
     next(e);
@@ -135,16 +142,16 @@ authRouter.get("/session", (req, res) => {
   const w = db
     .prepare(`SELECT legal_name FROM winery WHERE id = ?`)
     .get(s.wineryId) as { legal_name: string } | undefined;
-  // cuenta pública Stellar configurada para G1 (solo si el servidor la
-  // tiene — nunca credenciales ni claves privadas)
-  const g1 = g1Config();
+  // cuenta pública Stellar efectiva para G1 (perfil u override piloto —
+  // nunca credenciales ni claves privadas)
+  const g1 = resolveG1(s.wineryId);
   res.json({
     winery: {
       id: s.wineryId,
       name: w?.legal_name ?? "",
-      stellarPublicKey: g1 && g1.wineryId === s.wineryId ? g1.wineryPublicKey : null,
+      stellarPublicKey: g1?.wineryPublicKey ?? null,
     },
-    operator: { id: s.operatorId, email: s.email },
+    operator: { id: s.operatorId, email: s.email, role: s.role },
   });
 });
 
@@ -192,7 +199,9 @@ authRouter.get("/winery", requireSession, (req, res) => {
   res.json(profile);
 });
 
-authRouter.patch("/winery", requireSession, (req, res) => {
+// el perfil —en particular la cuenta Stellar usada para evidencia G1— es
+// dato sensible de la empresa: solo admin lo corrige
+authRouter.patch("/winery", requireSession, requireAdmin, (req, res) => {
   const parsed = wineryPatchSchema.safeParse(req.body);
   if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
   if (
@@ -227,20 +236,21 @@ const operatorSchema = z
 authRouter.get("/operators", requireSession, (req, res) => {
   const rows = db
     .prepare(
-      `SELECT id, email, created_at, disabled_at FROM operator
+      `SELECT id, email, created_at, disabled_at, role FROM operator
        WHERE winery_id = ? ORDER BY created_at, email`,
     )
     .all(res.locals.wineryId) as Record<string, unknown>[];
   res.json(rows.map((r) => ({
     id: r.id,
     email: r.email,
+    role: r.role,
     createdAt: r.created_at,
     disabledAt: r.disabled_at ?? null,
     current: r.id === res.locals.operatorId,
   })));
 });
 
-authRouter.post("/operators", requireSession, async (req, res, next) => {
+authRouter.post("/operators", requireSession, requireAdmin, async (req, res, next) => {
   try {
     const parsed = operatorSchema.safeParse(req.body);
     if (!parsed.success) return badRequest(res, "datos inválidos");
@@ -257,8 +267,10 @@ authRouter.post("/operators", requireSession, async (req, res, next) => {
         db.exec("ROLLBACK");
         return res.status(409).json({ error: "límite de 50 operadores por bodega" });
       }
+      // los operadores creados por un admin entran con rol 'operator':
+      // pueden operar el panel pero no gestionar cuentas ni perfil
       db.prepare(
-        `INSERT INTO operator (id, winery_id, email, pass_hash) VALUES (?, ?, ?, ?)`,
+        `INSERT INTO operator (id, winery_id, email, pass_hash, role) VALUES (?, ?, ?, ?, 'operator')`,
       ).run(id, res.locals.wineryId, norm, passHash);
       db.exec("COMMIT");
     } catch (e) {
@@ -267,16 +279,16 @@ authRouter.post("/operators", requireSession, async (req, res, next) => {
         return res.status(409).json({ error: "ese email ya está registrado" });
       throw e;
     }
-    res.status(201).json({ id, email: norm, disabledAt: null });
+    res.status(201).json({ id, email: norm, role: "operator", disabledAt: null });
   } catch (e) {
     next(e);
   }
 });
 
-authRouter.post("/operators/:id/disable", requireSession, (req, res) => {
+authRouter.post("/operators/:id/disable", requireSession, requireAdmin, (req, res) => {
   const target = db
-    .prepare(`SELECT id, disabled_at FROM operator WHERE id = ? AND winery_id = ?`)
-    .get(req.params.id, res.locals.wineryId) as { id: string; disabled_at: string | null } | undefined;
+    .prepare(`SELECT id, disabled_at, role FROM operator WHERE id = ? AND winery_id = ?`)
+    .get(req.params.id, res.locals.wineryId) as { id: string; disabled_at: string | null; role: string } | undefined;
   if (!target) return notFound(res, "operador");
   if (target.id === res.locals.operatorId)
     return res.status(400).json({ error: "no podés deshabilitar tu propio operador" });
@@ -287,6 +299,19 @@ authRouter.post("/operators/:id/disable", requireSession, (req, res) => {
   ).n;
   if (active <= 1)
     return res.status(409).json({ error: "no se puede deshabilitar el último operador activo" });
+  // protección anti-lockout específica del rol admin: aunque queden
+  // operadores activos, sin admin activo nadie puede gestionar cuentas
+  // ni corregir el perfil — la bodega quedaría parcialmente bloqueada.
+  if (target.role === "admin") {
+    const activeAdmins = (
+      db.prepare(
+        `SELECT COUNT(*) AS n FROM operator
+         WHERE winery_id = ? AND disabled_at IS NULL AND role = 'admin'`,
+      ).get(res.locals.wineryId) as { n: number }
+    ).n;
+    if (activeAdmins <= 1)
+      return res.status(409).json({ error: "no se puede deshabilitar el último administrador activo" });
+  }
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(`UPDATE operator SET disabled_at = datetime('now') WHERE id = ?`).run(target.id);
@@ -299,7 +324,7 @@ authRouter.post("/operators/:id/disable", requireSession, (req, res) => {
   res.json({ id: target.id, disabled: true });
 });
 
-authRouter.post("/operators/:id/enable", requireSession, (req, res) => {
+authRouter.post("/operators/:id/enable", requireSession, requireAdmin, (req, res) => {
   const target = db
     .prepare(`SELECT id, disabled_at FROM operator WHERE id = ? AND winery_id = ?`)
     .get(req.params.id, res.locals.wineryId) as { id: string; disabled_at: string | null } | undefined;
