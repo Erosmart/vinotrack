@@ -12,15 +12,24 @@ dentro de cada uno, el orden sigue el "Orden de desarrollo sugerido" (spec §5):
 
 ## Group 1 — Smart Contract (Soroban, `contracts/batch_registry`)
 
-- [ ] `register_actor(address, role)` — bodega/finca/lab/auditor/importador
-- [ ] `register_batch(batch_id, data_hash, merkle_root)` — firma bodega → `anchored`
-- [ ] `add_event(batch_id, event_hash, kind)` — eventos de cualquier etapa
-- [ ] `attest(batch_id, event_hash, actor)` — sube `level` (cap por etapa)
-- [ ] `revoke(batch_id, event_hash)` — anula cert / lote → `recalled`
-- [ ] `set_unit_state(code_hash, state)` — `opened` irreversible
-- [ ] Reads: `get_batch`, `get_events`, `get_unit`
-- [ ] Estados spec §3: lote draft→…→exported/recalled; unidad generated→…→opened
-- [ ] Tests (testutils) + deploy Testnet → `contracts/DEPLOYMENTS.md`
+Blueprint detallado, decisiones de diseño y criterios de aceptación:
+[`docs/G1_SMART_CONTRACT.md`](G1_SMART_CONTRACT.md). La ABI MVP ya está
+implementada y verificada localmente; cualquier cambio posterior exige redeploy
+porque el contrato es inmutable.
+
+- [x] `register_actor(actor, role)` — admin+actor; roles Winery/Farm/Supplier/Lab/Auditor/Importer
+- [x] `propose_admin` / `accept_admin` — rotación admin en dos pasos
+- [x] `register_batch(batch_id, data_hash, merkle_root, winery)` — winery activa → `Anchored`
+- [x] `add_event(batch_id, event_hash, kind, doc_hash, author)` — `EventKind` enum + nivel inicial 1/2
+- [x] `attest(batch_id, event_hash, actor)` — matriz exacta `EventKind × ActorRole`
+- [x] `revoke(batch_id, event_hash, caller)` — winery/admin; separado de `recall_batch`
+- [x] `revoke_attestation(batch_id, event_hash, actor, caller)` — revocación y recálculo de nivel
+- [x] `recall_batch(batch_id, caller)` — winery/admin → `Recalled`
+- [x] `set_unit_state(code_hash, state, operator)` — `Opened`/`Voided` terminales
+- [x] Reads: `get_batch`, `get_event` compuesto, `get_event_count`, `get_events` paginado, `get_unit` como `Option`
+- [x] Estados on-chain: lote `Anchored/Exported/Recalled`; unidad sin `Generated` on-chain (`None` = Merkle-only)
+- [x] Tests nativos (17/17), `fmt`, `clippy`, build WASM
+- [ ] Deploy Testnet + smoke test on-chain → `contracts/DEPLOYMENTS.md`
 
 ## Group 2 — Backend (`backend/`, Express + TS + SQLite→Postgres)
 

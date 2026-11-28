@@ -1,4 +1,5 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { leafHash } from "./merkle.js";
 
 // Spec §2 paso 6 — códigos aleatorios NO adivinables (nunca correlativos).
 // Nacen `generated` y no funcionan hasta el cierre del lote.
@@ -7,8 +8,7 @@ export function generateCodes(plannedQty: number, overagePct = 2): string[] {
   return Array.from({ length: n }, () => randomBytes(12).toString("base64url"));
 }
 
-export const codeHash = (code: string) =>
-  createHash("sha256").update(code, "utf8").digest("hex");
+export const codeHash = (code: string) => leafHash(code);
 
 export function nextLotNumber(year: number, seq: number): string {
   // formato impreso en botella: L-2026-0412 (spec §2 paso 5)
