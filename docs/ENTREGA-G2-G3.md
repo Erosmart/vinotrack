@@ -1,0 +1,64 @@
+# G2 y G3: cómo aceptar una entrega
+
+La identidad del producto es el [Herbario de cepas](../DESIGN.md). **Publicar una ficha es una operación de VinoTrack, no una transacción de Stellar.** Los recorridos de presentación no deben ocultar esa diferencia.
+
+## Evidencia que debe poder reproducir otra persona
+
+| Superficie | Prueba decisiva | No es equivalente |
+|---|---|---|
+| Panel | Dos bodegas operan sobre una misma instalación; ninguna puede leer o modificar los borradores ni usar los insumos privados de la otra. | Ocultar un enlace en React. |
+| Procedencia | Partir de una finca, una entrega y un vino. La composición del lote y su etiqueta proceden de esos registros y del SKU elegido. | Mostrar la misma cronología ficticia para todos los vinos. |
+| Cierre | Repetir el cierre no duplica unidades ni cambia el snapshot. Cambiar después la cantidad no da lugar a un segundo cierre válido. | Que el botón esté deshabilitado. |
+| Etiqueta y QR | Abrir la ficha sin cuenta. Consultar ingredientes/alérgenos no debe registrar un escaneo ni llamar a terceros. | Activos estáticos o una muestra de QR no escaneable. |
+| Unidad | Identificar código activo, sobrante anulado y lote retirado. La prueba del código lleva a la raíz esperada, pero no prueba la autenticidad física de la botella. | Un mensaje verde por existir un código en SQLite. |
+| Evidencia externa | Una confirmación local describe **quién declaró qué**. Una firma de un proveedor en Testnet requiere la transacción real correspondiente. | Un clic sobre una invitación. |
+
+El vector de [huella del lote](vector-lote-v1.json) no contiene datos de red. El de [Merkle](vector-merkle-v1.json) incluye casos de una, dos y tres hojas: el hash de cada código es de su UTF-8; los nodos internos son SHA-256 de la concatenación de los dos hexadecimales minúsculos **en texto**, no de 64 bytes binarios. Se ordenan las hojas una vez y se duplica la última en niveles impares. Los lados de cada hermano están explícitos.
+
+## Recepción del contrato de G1
+
+No pedir claves privadas. Pedir ID público de contrato Testnet, ABI exacta, dirección pública de bodega autorizada y hash de una transacción **exitosa** para el snapshot y la raíz que se quieren contrastar. Una transacción cualquiera no sirve. Confirmar que la ABI mantiene los argumentos `register_batch(batch_id, data_hash, merkle_root, winery)` y el resultado de `get_batch` del scaffold. Con otra ABI hay que adaptar el cliente; un lote sin seriales no tiene una raíz de 32 bytes para esta firma.
+
+Desde `backend/`, con Node 24, después de `npm ci && npm run build`, guardar la respuesta JSON de la ficha pública (con `payload` y `dataHash`) como `snapshot.json`. Cuando G1 tenga el contrato desplegado y la cuenta pública de la bodega exista en Testnet, se puede preparar el **sobre sin firmar**:
+
+```text
+node dist/cli/prepare-testnet.js snapshot.json <contrato-C> <bodega-G> <raiz-merkle-hex>
+```
+
+Este paso solo lee la secuencia de la cuenta y simula `register_batch` contra el contrato indicado. El resultado incluye el XDR, comisión propuesta y vencimiento de tres minutos. No paga tasas, no firma, no presenta la transacción ni cambia el estado del lote. Las reglas de autorización, patrocinio y envío deben acordarse con G1. No reutilizar un XDR vencido.
+
+Después de que el equipo autorizado haya enviado la transacción, el comprobante se verifica con:
+
+```text
+node dist/cli/check-testnet.js snapshot.json <contrato-C> <bodega-G> <raiz-merkle-hex> <tx-hash-hex>
+```
+
+El comprobador:
+
+1. Recalcula la huella y el ID; consulta exclusivamente el RPC oficial de Testnet y comprueba la passphrase.
+2. Exige una transacción exitosa cuyo sobre tenga el hash solicitado. Si hay fee-bump, inspecciona la invocación interna, no confunde el patrocinador con la bodega.
+3. Contrasta contrato, nombre de función y los cuatro argumentos con los valores esperados.
+4. Simula una **lectura** de `get_batch` y contrasta ID, bodega, huella, raíz y estado actual. Devuelve los dos ledgers y el enlace de la transacción solo si todo coincide. No firma ni envía operaciones. Un RPC fuera de su ventana de retención puede no devolver un comprobante antiguo; eso no es prueba de fraude.
+
+Los tests de este comprobador usan XDR sintético. **No hay evidencia de integración en vivo** hasta obtener un resultado con la entrega real de G1. No se comprueba la reputación de una bodega, la legitimidad de un certificado ni el contenido físico de una botella.
+
+## Evidencia G1 desde la aplicación (solo lectura)
+
+La misma lógica del comprobador (`expectedBatch` + `readTestnetReceipt` en `backend/src/services/testnet-receipt.ts`) está expuesta en la API **solo si el operador configura las tres variables, todas o ninguna**:
+
+| Variable | Contenido |
+|---|---|
+| `STELLAR_G1_CONTRACT_ID` | ID del contrato Soroban de Testnet (`C…`) |
+| `STELLAR_G1_WINERY_ID` | id interno de **una** bodega de esta instalación |
+| `STELLAR_G1_WINERY_PUBLIC_KEY` | cuenta pública Stellar (`G…`) de esa bodega |
+
+- `POST /api/bottling-lots/:id/receipt {txHash}` (dueño, lote cerrado+publicado+serializado+no retirado): relee la transacción y el `get_batch` **actual** contra `https://soroban-testnet.stellar.org` (timeout 10 s, sin URL arbitraria) y guarda la evidencia en `g1_receipt`. Una tx distinta para el mismo lote → 409; nunca sobrescribe.
+- `GET /api/l/:id/receipt` (público, rate-limit `RATE_LIMIT_RECEIPT`): `unregistered` / `unavailable` / `matches` — la lectura es **fresca en cada llamada**; config desvíada, lote retirado o RPC caído nunca devuelven positivo. `/api/l/:id` y `/api/v/:code` solo agregan el booleano `hasReceipt` para no gastar lecturas RPC.
+- En el panel: descarga de `{payload,dataHash}` (snapshot) y del handoff `register_batch` sin firmar; con G1 configurado, campo para registrar un `txHash` existente. Las fichas públicas muestran "Verificar en Stellar Testnet" solo cuando hay evidencia, y el cliente **recomputa la huella del payload mostrado** antes de pintar verde.
+- **Limitación de perfil:** una sola bodega/contrato por instalación; no hay selección por tenant ni multi-contrato. No hay firma, envío, patrocinio ni llamadas a otros ambientes; `/anchor` sigue en 503 honesto.
+
+## Publicación
+
+El `Dockerfile` construye web y API en etapas separadas. La imagen final corre como usuario `node`, con misma procedencia para SPA y `/api`, y SQLite en `/data`. Un solo proceso escritor y **volumen persistente**; no usar un filesystem efímero o múltiples réplicas desconectadas. Las variables de registro y acceso van en secretos del entorno, nunca en `VITE_*`. El proxy de la plataforma termina TLS y publica el dominio configurado en `PUBLIC_BASE_URL`; solo el proxy debe llegar al puerto privado de la API.
+
+No apuntar QRs impresos a `localhost`. Antes de distribuirlos, comprobar en un teléfono sin Wi-Fi de desarrollo que la URL HTTPS abre la ficha sin sesión y corresponde al lote correcto. Ensayar reinicio con el mismo volumen, probar ingreso y cierre de sesión y mantener una copia de seguridad fuera del volumen. Build local, pipeline definido y despliegue público son tres hitos distintos.

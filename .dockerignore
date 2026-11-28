@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/dist
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/data
+**/secrets
+**/*.pem
+**/*.key
+**/__pycache__
+**/playwright-report
+**/test-results
