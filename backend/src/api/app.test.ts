@@ -26,6 +26,7 @@ interface Client {
   cookie: string;
   get: (p: string) => Promise<{ status: number; body: any; headers: Headers }>;
   post: (p: string, body?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: any; headers: Headers }>;
+  patch: (p: string, body?: unknown) => Promise<{ status: number; body: any; headers: Headers }>;
   del: (p: string) => Promise<{ status: number; body: any; headers: Headers }>;
 }
 
@@ -49,6 +50,7 @@ function client(cookie = ""): Client {
     cookie,
     get: (p) => call("GET", p),
     post: (p, body, headers) => call("POST", p, body, headers),
+    patch: (p, body) => call("PATCH", p, body),
     del: (p) => call("DELETE", p),
   };
 }
@@ -368,11 +370,18 @@ describe("regresiones de la corrección", () => {
     const [c1, c2] = active;
     const anon = client();
 
+    const { merkleRoot, verifyProof } = await import("../services/merkle.js");
+    const activeCodes = active.map((c) => c[1]);
+    const expectedRoot = merkleRoot(activeCodes);
+
     // ANTES del escaneo ambos hermanos dan verify true
     for (const code of [c1[1], c2[1]]) {
       const v = await anon.get(`/api/v/${code}/verify`);
       expect(v.body.verified, code).toBe(true);
-      expect(v.body.root).toMatch(/^[0-9a-f]{64}$/);
+      expect(v.body.root).toBe(expectedRoot);
+      expect(v.body.proof.treeSize).toBe(activeCodes.length);
+      expect(Array.isArray(v.body.proof.siblings)).toBe(true);
+      expect(verifyProof(code, v.body.proof, v.body.root)).toBe(true);
     }
     // escanear c1 → pasa a 'scanned'; AMBOS siguen verificando
     const scanId = "post-scan-" + Math.random().toString(36).slice(2, 12);
@@ -472,23 +481,229 @@ describe("regresiones de la corrección", () => {
   });
 });
 
+describe("gestión empresarial de trazabilidad", () => {
+  it("perfil de bodega, catálogo editable y detalle de orígenes", async () => {
+    const a = await signup("Tenant M", "tm@test.dev");
+    const authed = withCookie(a, a.cookieHeader);
+    const pipe = await makePipeline(a, "M");
+
+    const profile = await authed.get("/api/winery");
+    expect(profile.status).toBe(200);
+    expect(profile.body.name).toBe("Tenant M");
+    expect((await authed.patch("/api/winery", { stellarAccount: "GINVALIDA" })).status).toBe(400);
+    const stellarPub = "GB3LBUTHQAGXXSG72I3GB35RWFGHRWTZIMHP24EF2Q4FCUQ3QFOJYVTB";
+    const patchedProfile = await authed.patch("/api/winery", {
+      cuit: "30-12345678-9",
+      invNumber: "INV-M-001",
+      address: "Mendoza",
+      stellarAccount: stellarPub,
+    });
+    expect(patchedProfile.status).toBe(200);
+    expect(patchedProfile.body.cuit).toBe("30-12345678-9");
+    expect(patchedProfile.body.invNumber).toBe("INV-M-001");
+    expect(patchedProfile.body.stellarAccount).toBe(stellarPub);
+    const cleared = await authed.patch("/api/winery", { address: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.address).toBeNull();
+
+    expect((await authed.post("/api/actors", {
+      name: "Actor con cuenta mala", role: "farm", stellarAccount: "GINVALIDA",
+    })).status).toBe(400);
+    const patchedActor = await authed.patch(`/api/actors/${pipe.actor.id}`, {
+      name: "Finca M corregida",
+      location: "Gualtallary",
+      stellarAccount: stellarPub,
+    });
+    expect(patchedActor.status).toBe(200);
+    expect(patchedActor.body.name).toBe("Finca M corregida");
+    expect(patchedActor.body.stellarAccount).toBe(stellarPub);
+    const actorDetail = await authed.get(`/api/actors/${pipe.actor.id}`);
+    expect(actorDetail.body.location).toBe("Gualtallary");
+
+    const productNoCultivar = await authed.post("/api/products", {
+      name: "Espumoso M", formatMl: 750,
+      elabel: {
+        lang: "es", ingredients: ["uva"], allergens: ["sulfitos"],
+        per100ml: { energyKj: 300, energyKcal: 72, fatMg: 0, saturatesMg: 0, carbsMg: 2000, sugarsMg: 1500, proteinMg: 100, saltMg: 20 },
+      },
+    });
+    expect(productNoCultivar.status).toBe(201);
+    expect(productNoCultivar.body.cultivar).toBeNull();
+
+    const patchedProduct = await authed.patch(`/api/products/${pipe.product.id}`, {
+      formatMl: 375,
+      region: "Valle de Uco corregido",
+    });
+    expect(patchedProduct.status).toBe(200);
+    expect(patchedProduct.body.formatMl).toBe(375);
+    expect(patchedProduct.body.elabel.ingredients).toContain("uva Malbec");
+    const badProduct = await authed.patch(`/api/products/${pipe.product.id}`, { cultivar: "NoExiste" });
+    expect(badProduct.status).toBe(400);
+
+    const harvestDetail = await authed.get(`/api/harvest-lots/${pipe.harvest.id}`);
+    expect(harvestDetail.status).toBe(200);
+    expect(harvestDetail.body.farmId).toBe(pipe.actor.id);
+    expect(harvestDetail.body.cepaId).toBe(pipe.harvest.cepaId);
+    expect(harvestDetail.body.usedByWines.map((w: any) => w.id)).toContain(pipe.wine.id);
+
+    const wineDetail = await authed.get(`/api/wine-lots/${pipe.wine.id}`);
+    expect(wineDetail.status).toBe(200);
+    expect(wineDetail.body.sources[0].farm).toBe("Finca M corregida");
+    expect(wineDetail.body.usedByBottlingLots.map((l: any) => l.id)).toContain(pipe.lot.id);
+    expect(wineDetail.body.analysesCount).toBe(0);
+
+    const foreign = await signup("Tenant N", "tn@test.dev");
+    expect((await withCookie(foreign, foreign.cookieHeader).get(`/api/wine-lots/${pipe.wine.id}`)).status).toBe(404);
+    expect((await withCookie(foreign, foreign.cookieHeader).patch(`/api/actors/${pipe.actor.id}`, { name: "robo" })).status).toBe(404);
+  });
+
+  it("operadores: alta, listado, baja lógica, sesiones invalidadas y reactivación", async () => {
+    const owner = await signup("Tenant O", "to@test.dev");
+    const authed = withCookie(owner, owner.cookieHeader);
+
+    const created = await authed.post("/api/operators", {
+      email: "operador-o@test.dev",
+      password: "clave-operador-123",
+    });
+    expect(created.status).toBe(201);
+    expect((await authed.post("/api/operators", {
+      email: " OPERADOR-O@test.dev ",
+      password: "otra-clave-123",
+    })).status).toBe(409);
+
+    let list = await authed.get("/api/operators");
+    expect(list.status).toBe(200);
+    expect(list.body).toHaveLength(2);
+    const ownerRow = list.body.find((o: any) => o.current);
+    const operatorRow = list.body.find((o: any) => o.id === created.body.id);
+    expect(ownerRow).toBeTruthy();
+    expect(operatorRow.disabledAt).toBeNull();
+
+    const login1 = await client().post("/api/session", {
+      email: "operador-o@test.dev",
+      password: "clave-operador-123",
+    });
+    expect(login1.status).toBe(200);
+    const opCookie = login1.headers.get("set-cookie")!.split(";")[0];
+    const opClient = client(opCookie);
+    expect((await opClient.post(`/api/operators/${created.body.id}/disable`, {})).status).toBe(400);
+
+    const disabled = await authed.post(`/api/operators/${created.body.id}/disable`, {});
+    expect(disabled.status).toBe(200);
+    expect((await opClient.get("/api/session")).status).toBe(401);
+    expect((await client().post("/api/session", {
+      email: "operador-o@test.dev",
+      password: "clave-operador-123",
+    })).status).toBe(401);
+    const repeated = await authed.post(`/api/operators/${created.body.id}/disable`, {});
+    expect(repeated.status).toBe(200);
+    expect(repeated.body.already).toBe(true);
+
+    const other = await signup("Tenant P", "tp@test.dev");
+    expect((await withCookie(other, other.cookieHeader).post(`/api/operators/${created.body.id}/disable`, {})).status).toBe(404);
+
+    const enabled = await authed.post(`/api/operators/${created.body.id}/enable`, {});
+    expect(enabled.status).toBe(200);
+    const login2 = await client().post("/api/session", {
+      email: "operador-o@test.dev",
+      password: "clave-operador-123",
+    });
+    expect(login2.status).toBe(200);
+
+    list = await authed.get("/api/operators");
+    expect(list.body.find((o: any) => o.id === created.body.id).disabledAt).toBeNull();
+    expect((await authed.post(`/api/operators/${ownerRow.id}/disable`, {})).status).toBe(400);
+  });
+
+  it("inventario paginado de unidades y apertura por id interno", async () => {
+    const a = await signup("Tenant Q", "tq@test.dev");
+    const authed = withCookie(a, a.cookieHeader);
+    const { lot } = await makePipeline(a, "Q");
+    await authed.post(`/api/bottling-lots/${lot.id}/codes`, {});
+
+    const page = await authed.get(`/api/bottling-lots/${lot.id}/units?limit=5&offset=0`);
+    expect(page.status).toBe(200);
+    expect(page.body.total).toBe(11);
+    expect(page.body.units).toHaveLength(5);
+    expect(page.body.units[0].state).toBe("generated");
+    expect(page.body.units[0].serial).toBe(1);
+    expect(page.body.units[0].codeHash).toMatch(/^[0-9a-f]{64}$/);
+    expect((await authed.get(`/api/bottling-lots/${lot.id}/units?state=bad`)).status).toBe(400);
+    expect((await authed.get(`/api/bottling-lots/${lot.id}/units?limit=501`)).status).toBe(400);
+
+    await authed.post(`/api/bottling-lots/${lot.id}/close`, { actualQty: 8 });
+    const active = await authed.get(`/api/bottling-lots/${lot.id}/units?state=active&limit=500`);
+    const voided = await authed.get(`/api/bottling-lots/${lot.id}/units?state=voided&limit=500`);
+    expect(active.body.total).toBe(8);
+    expect(active.body.units[0].serial).toBe(1);
+    expect(voided.body.total).toBe(3);
+    expect(voided.body.units[0].serial).toBe(9);
+
+    const first = active.body.units[0];
+    const opened = await authed.post(`/api/bottling-lots/${lot.id}/units/${first.id}/open`, {});
+    expect(opened.status).toBe(200);
+    const openedList = await authed.get(`/api/bottling-lots/${lot.id}/units?state=opened`);
+    expect(openedList.body.total).toBe(1);
+    expect(openedList.body.units[0].id).toBe(first.id);
+  });
+
+  it("borrador con seriales/documentos/eventos se elimina completo; cerrado no se elimina", async () => {
+    const a = await signup("Tenant R", "tr@test.dev");
+    const authed = withCookie(a, a.cookieHeader);
+    const pipe = await makePipeline(a, "R");
+    await authed.post(`/api/bottling-lots/${pipe.lot.id}/codes`, {});
+
+    const pdf = Buffer.from("%PDF-1.4\n%borrador\n" + "z".repeat(80)).toString("base64");
+    expect((await authed.post(`/api/bottling-lots/${pipe.lot.id}/docs`, {
+      type: "invoice",
+      pdfBase64: pdf,
+    })).status).toBe(201);
+    const ev = await authed.post("/api/events", {
+      lotId: pipe.lot.id,
+      kind: "note",
+      description: "borrador a eliminar",
+      actorId: pipe.actor.id,
+    });
+    expect(ev.status).toBe(201);
+    expect((await authed.post(`/api/events/${ev.body.id}/invitations`, { actorId: pipe.actor.id })).status).toBe(201);
+
+    const del = await authed.del(`/api/bottling-lots/${pipe.lot.id}`);
+    expect(del.status).toBe(204);
+    expect((await authed.get(`/api/bottling-lots/${pipe.lot.id}`)).status).toBe(404);
+    const list = await authed.get("/api/bottling-lots");
+    expect(list.body.map((l: any) => l.id)).not.toContain(pipe.lot.id);
+
+    const closedPipe = await makePipeline(a, "R2");
+    await authed.post(`/api/bottling-lots/${closedPipe.lot.id}/close`, { actualQty: 5 });
+    expect((await authed.del(`/api/bottling-lots/${closedPipe.lot.id}`)).status).toBe(409);
+  });
+});
+
 describe("vector merkle dorado", () => {
-  it("docs/vector-merkle-v1.json coincide con la implementación", async () => {
-    const { merkleRoot, merkleProof, verifyProof } = await import("../services/merkle.js");
+  it("docs/vector-merkle-v1.json coincide con la implementación RFC 6962/domain-separated", async () => {
+    const { leafHash, merkleRoot, merkleProof, verifyProof } = await import("../services/merkle.js");
     const vecPath = new URL("../../../docs/vector-merkle-v1.json", import.meta.url);
     const v = JSON.parse(readFileSync(vecPath, "utf8"));
-    expect(v.encoding).toContain("sorted-leaves");
+    expect(v.encoding).toContain("rfc6962");
     for (const vec of v.vectors) {
-      expect(merkleRoot(vec.leaves)).toBe(vec.root);
-      vec.codes.forEach((code: string, i: number) => {
-        const leaf = vec.leaves[i];
-        const proof = merkleProof(vec.leaves, leaf);
-        expect(proof).toEqual(vec.proofs[i]);
-        expect(verifyProof(leaf, proof, vec.root)).toBe(true);
+      expect(merkleRoot(vec.codes)).toBe(vec.root);
+      for (const leaf of vec.sortedLeaves) {
+        expect(leafHash(leaf.code)).toBe(leaf.leafHash);
+      }
+      vec.proofs.forEach((expected: any, i: number) => {
+        const code = vec.codes[i];
+        expect(expected.code).toBe(code);
+        const { code: _code, ...expectedProof } = expected;
+        const proof = merkleProof(vec.codes, code);
+        expect(proof).toEqual(expectedProof);
+        expect(verifyProof(code, proof, vec.root)).toBe(true);
         // proof alterado → false
-        if (proof.length) {
-          const bad = proof.map((s, j) => j === 0 ? { ...s, hash: "0".repeat(64) } : s);
-          expect(verifyProof(leaf, bad, vec.root)).toBe(false);
+        if (proof.siblings.length) {
+          const bad = {
+            ...proof,
+            siblings: proof.siblings.map((s, j) => j === 0 ? { ...s, hash: "0".repeat(64) } : s),
+          };
+          expect(verifyProof(code, bad, vec.root)).toBe(false);
         }
       });
     }

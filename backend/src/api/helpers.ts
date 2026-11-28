@@ -296,6 +296,7 @@ export function publicLot(lot: LotDb) {
   const snap = lot.snapshot_json ? (JSON.parse(lot.snapshot_json) as Record<string, unknown>) : null;
   return {
     id: lot.id,
+    productId: lot.product_id,
     product: lot.product_name,
     cultivar: lot.product_cultivar,
     vintage: lot.vintage,

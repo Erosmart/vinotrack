@@ -15,6 +15,7 @@ const SCAN_WINDOW_MS = 6 * 60 * 60 * 1000; // ventana "corta" para geo
 
 interface UnitJoin {
   unit_id: string;
+  unit_code: string;
   unit_state: string;
   unit_code_hash: string;
   first_scan_at: string | null;
@@ -32,7 +33,7 @@ interface UnitJoin {
 }
 
 const UNIT_SQL = `
-  SELECT u.id AS unit_id, u.state AS unit_state, u.code_hash AS unit_code_hash,
+  SELECT u.id AS unit_id, u.code AS unit_code, u.state AS unit_state, u.code_hash AS unit_code_hash,
          u.first_scan_at, u.scan_count,
          b.id AS lot_id, b.state AS lot_state, b.published, b.recalled_reason,
          b.snapshot_json, b.data_hash, b.merkle_root,
@@ -46,29 +47,29 @@ function loadUnit(code: string): UnitJoin | undefined {
   return db.prepare(UNIT_SQL).get(code) as UnitJoin | undefined;
 }
 
-// Hojas del árbol: code_hash de las unidades ELIGIBLES del lote.
+// Hojas del árbol: códigos brutos de las unidades ELIGIBLES del lote.
 // El conjunto es fijo desde el cierre — un escaneo cambia el estado pero
 // JAMÁS saca la hoja (si no, todas las pruebas hermanas quedarían rotas).
 function activeLeaves(lotId: string): string[] {
   return (
     db
       .prepare(
-        `SELECT code_hash FROM unit
+        `SELECT code FROM unit
          WHERE bottling_lot_id = ?
            AND state IN ('active','scanned','suspicious','opened')
-         ORDER BY code_hash`,
+         ORDER BY code`,
       )
-      .all(lotId) as { code_hash: string }[]
-  ).map((r) => r.code_hash);
+      .all(lotId) as { code: string }[]
+  ).map((r) => r.code);
 }
 
 function proofFor(u: UnitJoin) {
   if (!u.merkle_root) return null;
   try {
     const leaves = activeLeaves(u.lot_id);
-    const steps = merkleProof(leaves, u.unit_code_hash);
-    const valid = verifyProof(u.unit_code_hash, steps, u.merkle_root);
-    return { codeHash: u.unit_code_hash, steps, root: u.merkle_root, valid };
+    const proof = merkleProof(leaves, u.unit_code);
+    const valid = verifyProof(u.unit_code, proof, u.merkle_root);
+    return { codeHash: u.unit_code_hash, proof, root: u.merkle_root, valid };
   } catch {
     return null;
   }
@@ -150,7 +151,7 @@ unitsRouter.get("/v/:code", (req, res) => {
     },
     lot: lotSummary(u!),
     merkle: proof
-      ? { codeHash: proof.codeHash, steps: proof.steps, root: proof.root, verified: proof.valid }
+      ? { codeHash: proof.codeHash, proof: proof.proof, root: proof.root, verified: proof.valid }
       : { note: "lote sin seriales — verificación de lote solamente" },
     registry: "local",
     note: "Verificación local del registro de la bodega — sin anclaje en Stellar.",
@@ -167,7 +168,7 @@ unitsRouter.get("/v/:code/verify", (req, res) => {
   res.json({
     verified: proof.valid,
     codeHash: proof.codeHash,
-    proof: proof.steps,
+    proof: proof.proof,
     root: proof.root,
     registry: "local",
   });

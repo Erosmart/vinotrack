@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { StrKey } from "@stellar/stellar-sdk";
 import { db } from "../db.js";
 import {
   hashPassword,
@@ -103,14 +104,14 @@ authRouter.post("/session", loginLimiter, async (req, res, next) => {
     if (!parsed.success) return badRequest(res, "datos inválidos");
     const norm = normalizeEmail(parsed.data.email);
     const op = db
-      .prepare(`SELECT id, winery_id, pass_hash FROM operator WHERE email = ?`)
+      .prepare(`SELECT id, winery_id, pass_hash, disabled_at FROM operator WHERE email = ?`)
       .get(norm) as
-      | { id: string; winery_id: string; pass_hash: string }
+      | { id: string; winery_id: string; pass_hash: string; disabled_at: string | null }
       | undefined;
-    // MISMA respuesta para email inexistente y password incorrecta:
-    // no se filtra qué falló.
+    // MISMA respuesta para email inexistente, operador deshabilitado y
+    // password incorrecta: no se filtra qué falló.
     const ok =
-      op && (await verifyPassword(parsed.data.password, op.pass_hash));
+      op && !op.disabled_at && (await verifyPassword(parsed.data.password, op.pass_hash));
     if (!ok) return res.status(401).json({ error: "credenciales inválidas" });
 
     const token = createSession(op.id, op.winery_id);
@@ -145,6 +146,167 @@ authRouter.get("/session", (req, res) => {
     },
     operator: { id: s.operatorId, email: s.email },
   });
+});
+
+/* ---------- perfil de la bodega ---------- */
+
+interface WineryProfileRow {
+  id: string;
+  legal_name: string;
+  cuit: string | null;
+  inv_number: string | null;
+  address: string | null;
+  stellar_account: string | null;
+}
+
+function wineryProfile(wineryId: string) {
+  const row = db
+    .prepare(`SELECT id, legal_name, cuit, inv_number, address, stellar_account FROM winery WHERE id = ?`)
+    .get(wineryId) as WineryProfileRow | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.legal_name,
+    cuit: row.cuit,
+    invNumber: row.inv_number,
+    address: row.address,
+    stellarAccount: row.stellar_account,
+  };
+}
+
+const nullableTxt = (max: number) => z.union([txt(max), z.null()]).optional();
+const wineryPatchSchema = z
+  .object({
+    name: txt(120).optional(),
+    cuit: nullableTxt(30),
+    invNumber: nullableTxt(80),
+    address: nullableTxt(240),
+    stellarAccount: nullableTxt(64),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, "sin cambios");
+
+authRouter.get("/winery", requireSession, (req, res) => {
+  const profile = wineryProfile(res.locals.wineryId);
+  if (!profile) return notFound(res, "bodega");
+  res.json(profile);
+});
+
+authRouter.patch("/winery", requireSession, (req, res) => {
+  const parsed = wineryPatchSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, "datos inválidos", parsed.error.issues);
+  if (
+    parsed.data.stellarAccount !== undefined &&
+    parsed.data.stellarAccount !== null &&
+    !StrKey.isValidEd25519PublicKey(parsed.data.stellarAccount)
+  )
+    return badRequest(res, "cuenta pública Stellar inválida");
+  const updates: [string, string | null][] = [];
+  if (parsed.data.name !== undefined) updates.push(["legal_name", parsed.data.name]);
+  if (parsed.data.cuit !== undefined) updates.push(["cuit", parsed.data.cuit]);
+  if (parsed.data.invNumber !== undefined) updates.push(["inv_number", parsed.data.invNumber]);
+  if (parsed.data.address !== undefined) updates.push(["address", parsed.data.address]);
+  if (parsed.data.stellarAccount !== undefined)
+    updates.push(["stellar_account", parsed.data.stellarAccount]);
+  if (!updates.length) return badRequest(res, "sin cambios");
+  db.prepare(
+    `UPDATE winery SET ${updates.map(([col]) => `${col} = ?`).join(", ")} WHERE id = ?`,
+  ).run(...updates.map(([, value]) => value), res.locals.wineryId);
+  res.json(wineryProfile(res.locals.wineryId));
+});
+
+/* ---------- operadores de la bodega ---------- */
+
+const operatorSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().email().max(200),
+    password: z.string().min(8).max(200),
+  })
+  .strict();
+
+authRouter.get("/operators", requireSession, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT id, email, created_at, disabled_at FROM operator
+       WHERE winery_id = ? ORDER BY created_at, email`,
+    )
+    .all(res.locals.wineryId) as Record<string, unknown>[];
+  res.json(rows.map((r) => ({
+    id: r.id,
+    email: r.email,
+    createdAt: r.created_at,
+    disabledAt: r.disabled_at ?? null,
+    current: r.id === res.locals.operatorId,
+  })));
+});
+
+authRouter.post("/operators", requireSession, async (req, res, next) => {
+  try {
+    const parsed = operatorSchema.safeParse(req.body);
+    if (!parsed.success) return badRequest(res, "datos inválidos");
+    const norm = normalizeEmail(parsed.data.email);
+    const passHash = await hashPassword(parsed.data.password);
+    const id = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const count = (
+        db.prepare(`SELECT COUNT(*) AS n FROM operator WHERE winery_id = ?`)
+          .get(res.locals.wineryId) as { n: number }
+      ).n;
+      if (count >= 50) {
+        db.exec("ROLLBACK");
+        return res.status(409).json({ error: "límite de 50 operadores por bodega" });
+      }
+      db.prepare(
+        `INSERT INTO operator (id, winery_id, email, pass_hash) VALUES (?, ?, ?, ?)`,
+      ).run(id, res.locals.wineryId, norm, passHash);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      if (String(e).includes("UNIQUE"))
+        return res.status(409).json({ error: "ese email ya está registrado" });
+      throw e;
+    }
+    res.status(201).json({ id, email: norm, disabledAt: null });
+  } catch (e) {
+    next(e);
+  }
+});
+
+authRouter.post("/operators/:id/disable", requireSession, (req, res) => {
+  const target = db
+    .prepare(`SELECT id, disabled_at FROM operator WHERE id = ? AND winery_id = ?`)
+    .get(req.params.id, res.locals.wineryId) as { id: string; disabled_at: string | null } | undefined;
+  if (!target) return notFound(res, "operador");
+  if (target.id === res.locals.operatorId)
+    return res.status(400).json({ error: "no podés deshabilitar tu propio operador" });
+  if (target.disabled_at) return res.json({ id: target.id, disabled: true, already: true });
+  const active = (
+    db.prepare(`SELECT COUNT(*) AS n FROM operator WHERE winery_id = ? AND disabled_at IS NULL`)
+      .get(res.locals.wineryId) as { n: number }
+  ).n;
+  if (active <= 1)
+    return res.status(409).json({ error: "no se puede deshabilitar el último operador activo" });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(`UPDATE operator SET disabled_at = datetime('now') WHERE id = ?`).run(target.id);
+    db.prepare(`DELETE FROM session WHERE operator_id = ?`).run(target.id);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  res.json({ id: target.id, disabled: true });
+});
+
+authRouter.post("/operators/:id/enable", requireSession, (req, res) => {
+  const target = db
+    .prepare(`SELECT id, disabled_at FROM operator WHERE id = ? AND winery_id = ?`)
+    .get(req.params.id, res.locals.wineryId) as { id: string; disabled_at: string | null } | undefined;
+  if (!target) return notFound(res, "operador");
+  if (!target.disabled_at) return res.json({ id: target.id, enabled: true, already: true });
+  db.prepare(`UPDATE operator SET disabled_at = NULL WHERE id = ?`).run(target.id);
+  res.json({ id: target.id, enabled: true });
 });
 
 authRouter.delete("/session", (req, res) => {

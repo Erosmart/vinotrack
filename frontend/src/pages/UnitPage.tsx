@@ -14,17 +14,78 @@ type Fase =
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
-// SHA-256 local (Web Crypto) — la hoja es el hash del CÓDIGO visible.
-async function sha256hex(s: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!HEX64.test(hex)) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+async function sha256hexBytes(data: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(new ArrayBuffer(data.byteLength));
+  copy.set(data);
+  const buf = await crypto.subtle.digest("SHA-256", copy);
+  return bytesToHex(new Uint8Array(buf));
+}
+
+function withDomain(domain: number, chunks: Uint8Array[]): Uint8Array {
+  const size = 1 + chunks.reduce((acc, chunk) => acc + chunk.length, 0);
+  const out = new Uint8Array(size);
+  out[0] = domain;
+  let offset = 1;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+async function leafHashHex(code: string): Promise<string> {
+  return sha256hexBytes(withDomain(0x00, [new TextEncoder().encode(code)]));
+}
+
+async function nodeHashHex(leftHex: string, rightHex: string): Promise<string | null> {
+  const left = hexToBytes(leftHex);
+  const right = hexToBytes(rightHex);
+  if (!left || !right) return null;
+  return sha256hexBytes(withDomain(0x01, [left, right]));
+}
+
+function largestPowerOfTwoLessThan(n: number): number {
+  let k = 1;
+  while (k * 2 < n) k *= 2;
+  return k;
+}
+
+function validMerklePath(proof: NonNullable<NonNullable<UnitInfo["merkle"]>["proof"]>): boolean {
+  if (!Number.isInteger(proof.leafIndex) || !Number.isInteger(proof.treeSize)) return false;
+  if (proof.treeSize < 1 || proof.leafIndex < 0 || proof.leafIndex >= proof.treeSize) return false;
+  let start = 0;
+  let end = proof.treeSize;
+  let pos = proof.siblings.length - 1;
+  while (end - start > 1) {
+    if (pos < 0) return false;
+    const split = start + largestPowerOfTwoLessThan(end - start);
+    const step = proof.siblings[pos--];
+    if (proof.leafIndex < split) {
+      if (step.position !== "right") return false;
+      end = split;
+    } else {
+      if (step.position !== "left") return false;
+      start = split;
+    }
+  }
+  return pos === -1;
 }
 
 type ProofVerdict = "sin-probar" | "ok" | "mal" | "error";
 
-// Recomputación COMPLETA en el navegador: la hoja se deriva del código de
-// la URL (nunca se confía en el codeHash del servidor), la raíz y los
-// pasos se validan como hex64 y el resultado se compara con la raíz.
+// Recomputación COMPLETA en el navegador con la convención G1/RFC 6962:
+// hoja sha256(0x00||utf8(code)), nodo sha256(0x01||left||right) binario.
 async function verifyLocal(
   code: string,
   m: NonNullable<UnitInfo["merkle"]>,
@@ -32,16 +93,19 @@ async function verifyLocal(
   try {
     if (!m.codeHash || !HEX64.test(m.codeHash)) return "error";
     if (!m.root || !HEX64.test(m.root)) return "error";
-    if (!Array.isArray(m.steps)) return "error";
-    const leaf = await sha256hex(code);
-    if (leaf !== m.codeHash) return "mal"; // el servidor mintió la hoja
+    if (!m.proof || !Array.isArray(m.proof.siblings)) return "error";
+    if (!validMerklePath(m.proof)) return "error";
+    const leaf = await leafHashHex(code);
+    if (leaf !== m.codeHash) return "mal";
     let acc = leaf;
-    for (const step of m.steps) {
-      if (!step || (step.side !== "left" && step.side !== "right") || !HEX64.test(step.hash))
+    for (const step of m.proof.siblings) {
+      if (!step || (step.position !== "left" && step.position !== "right") || !HEX64.test(step.hash))
         return "error";
-      acc = step.side === "left"
-        ? await sha256hex(step.hash + acc)
-        : await sha256hex(acc + step.hash);
+      const next = step.position === "left"
+        ? await nodeHashHex(step.hash, acc)
+        : await nodeHashHex(acc, step.hash);
+      if (!next) return "error";
+      acc = next;
     }
     return acc === m.root ? "ok" : "mal";
   } catch {

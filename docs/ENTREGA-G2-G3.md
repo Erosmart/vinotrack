@@ -13,7 +13,23 @@ La identidad del producto es el [Herbario de cepas](../DESIGN.md). **Publicar un
 | Unidad | Identificar código activo, sobrante anulado y lote retirado. La prueba del código lleva a la raíz esperada, pero no prueba la autenticidad física de la botella. | Un mensaje verde por existir un código en SQLite. |
 | Evidencia externa | Una confirmación local describe **quién declaró qué**. Una firma de un proveedor en Testnet requiere la transacción real correspondiente. | Un clic sobre una invitación. |
 
-El vector de [huella del lote](vector-lote-v1.json) no contiene datos de red. El de [Merkle](vector-merkle-v1.json) incluye casos de una, dos y tres hojas: el hash de cada código es de su UTF-8; los nodos internos son SHA-256 de la concatenación de los dos hexadecimales minúsculos **en texto**, no de 64 bytes binarios. Se ordenan las hojas una vez y se duplica la última en niveles impares. Los lados de cada hermano están explícitos.
+El vector de [huella del lote](vector-lote-v1.json) no contiene datos de red. El de [Merkle](vector-merkle-v1.json) sigue la convención G1/RFC 6962 e incluye casos de una, dos, tres y cinco hojas: cada hoja es `sha256(0x00 || utf8(code))` del código bruto; cada nodo interno es `sha256(0x01 || left_32bytes || right_32bytes)` en binario. Las hojas se ordenan una vez por su hash binario, el árbol se divide en la mayor potencia de dos estrictamente menor que `n`, no se duplican hojas impares y los lados de cada hermano están explícitos. La salida pública del proof tiene la forma `{leafIndex, treeSize, siblings:[{position,hash}]}`.
+
+## API de gestión empresarial de trazabilidad
+
+Además del flujo de cosecha → vino → embotellado ya existente, `VINOTRACK_APP=1` expone gestión operativa de la empresa bajo sesión y con aislamiento por bodega. Un recurso de otro tenant responde 404, igual que uno inexistente, para no confirmar su existencia.
+
+| Superficie | Endpoints | Regla decisiva |
+|---|---|---|
+| Perfil de bodega | `GET/PATCH /api/winery` | Edita nombre, CUIT, INV, dirección y cuenta pública Stellar declarada; `null` limpia opcionales. Los snapshots cerrados no se reescriben. |
+| Operadores | `GET/POST /api/operators`, `POST /api/operators/:id/disable`, `POST /api/operators/:id/enable` | Alta de operadores de la misma bodega, email único normalizado y baja lógica idempotente que invalida sesiones. No permite auto-baja ni dejar la bodega sin operadores activos. En esta edición todos los operadores tienen los mismos privilegios: no hay roles. |
+| Catálogo | `GET/PATCH /api/actors/:id`, `GET/PATCH /api/products/:id` | Corrige actores y plantillas SKU. No hay borrado porque forman parte de la trazabilidad histórica; lo ya cerrado queda congelado en snapshot. Las cuentas Stellar se validan como claves públicas Ed25519. |
+| Orígenes | `GET /api/harvest-lots/:id`, `GET /api/wine-lots/:id` | Traza inversa: qué vinos usan una cosecha, composición enriquecida de un vino, lotes de embotellado que lo consumen y cantidad de análisis. |
+| Inventario serializado | `GET /api/bottling-lots/:id/units?state=&limit=&offset=` | Inventario paginado privado con `serial` estable por lote, código, hoja Merkle, estado y contadores de escaneo. El filtro por estado no renumera los seriales. |
+| Apertura manual | `POST /api/bottling-lots/:id/units/:unitId/open` | Marca `opened` una unidad activa/escaneada/sospechosa sin alterar el conjunto comprometido en la raíz Merkle. |
+| Borrado seguro | `DELETE /api/bottling-lots/:id` | Solo borradores no publicados. Elimina transaccionalmente seriales, fuentes, documentos, eventos, invitaciones y evidencias locales asociadas. Un lote cerrado, publicado o retirado devuelve 409 porque la trazabilidad histórica no se destruye. |
+
+Los lotes cerrados antes de la corrección Merkle no se reescriben silenciosamente: si una raíz histórica fue calculada con la convención antigua, la recomputación actual devuelve negativo en vez de mutar el compromiso. Los lotes cerrados con esta versión usan la convención G1/RFC 6962 desde el cierre.
 
 ## Recepción del contrato de G1
 

@@ -29,6 +29,12 @@ const post = <T>(path: string, body?: unknown) =>
     headers: { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+const patch = <T>(path: string, body: unknown) =>
+  req<T>(path, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
 const del = <T>(path: string) => req<T>(path, { method: "DELETE" });
 
 export interface Session {
@@ -36,7 +42,17 @@ export interface Session {
   operator: { id: string; email: string };
 }
 
-export interface Actor { id: string; name: string; role: string; location: string | null }
+export interface WineryProfile {
+  id: string; name: string; cuit: string | null; invNumber: string | null;
+  address: string | null; stellarAccount: string | null;
+}
+export interface OperatorInfo {
+  id: string; email: string; createdAt: string; disabledAt: string | null; current: boolean;
+}
+export interface Actor {
+  id: string; name: string; role: string; location: string | null;
+  stellarAccount?: string | null;
+}
 export interface Cepa { id: string; name: string }
 export interface Product {
   id: string; name: string; cultivar: string | null; formatMl: number;
@@ -65,6 +81,13 @@ export interface BottlingLot {
   units?: Record<string, number>;
   snapshot?: Record<string, unknown> | null;
 }
+export interface BottlingUnit {
+  id: string; serial: number; code: string; codeHash: string; state: string;
+  firstScanAt: string | null; scanCount: number;
+}
+export interface UnitInventory {
+  lotId: string; total: number; limit: number; offset: number; units: BottlingUnit[];
+}
 export interface UnitInfo {
   ok: boolean;
   unit?: { state: string; firstScanAt?: string | null; scanCount?: number };
@@ -76,7 +99,12 @@ export interface UnitInfo {
     elabelI18n?: Record<string, Record<string, string>>;
   };
   merkle?: {
-    codeHash?: string; steps?: { side: "left" | "right"; hash: string }[];
+    codeHash?: string;
+    proof?: {
+      leafIndex: number;
+      treeSize: number;
+      siblings: { position: "left" | "right"; hash: string }[];
+    };
     root?: string; verified?: boolean; note?: string;
   };
   recalled?: boolean;
@@ -92,24 +120,55 @@ export const appApi = {
     post<Session>("/session", { email, password }),
   whoami: () => req<Session>("/session"),
   logout: () => del<void>("/session"),
+  winery: () => req<WineryProfile>("/winery"),
+  updateWinery: (input: {
+    name?: string; cuit?: string | null; invNumber?: string | null; address?: string | null;
+    stellarAccount?: string | null;
+  }) => patch<WineryProfile>("/winery", input),
+  operators: () => req<OperatorInfo[]>("/operators"),
+  createOperator: (input: { email: string; password: string }) =>
+    post<{ id: string; email: string; disabledAt: string | null }>("/operators", input),
+  disableOperator: (id: string) =>
+    post<{ id: string; disabled: boolean; already?: boolean }>(`/operators/${encodeURIComponent(id)}/disable`, {}),
+  enableOperator: (id: string) =>
+    post<{ id: string; enabled: boolean; already?: boolean }>(`/operators/${encodeURIComponent(id)}/enable`, {}),
 
   // catálogo
   actors: () => req<Actor[]>("/actors"),
-  createActor: (input: { name: string; role: string; location?: string }) =>
+  actor: (id: string) => req<Actor>(`/actors/${encodeURIComponent(id)}`),
+  createActor: (input: { name: string; role: string; location?: string; stellarAccount?: string }) =>
     post<Actor>("/actors", input),
+  updateActor: (id: string, input: {
+    name?: string; role?: string; location?: string | null; stellarAccount?: string | null;
+  }) => patch<Actor>(`/actors/${encodeURIComponent(id)}`, input),
   cepas: () => req<Cepa[]>("/cepas"),
   products: () => req<Product[]>("/products"),
   createProduct: (input: {
     name: string; cultivar?: string; formatMl: number; region?: string;
-    elabel?: ELabelTpl;
+    elabel: ELabelTpl;
   }) => post<Product>("/products", input),
+  product: (id: string) => req<Product>(`/products/${encodeURIComponent(id)}`),
+  updateProduct: (id: string, input: {
+    name?: string; cultivar?: string | null; formatMl?: number; region?: string | null;
+    elabel?: ELabelTpl;
+  }) => patch<Product>(`/products/${encodeURIComponent(id)}`, input),
 
   // orígenes
   harvestLots: () => req<HarvestLot[]>("/harvest-lots"),
+  harvestLot: (id: string) =>
+    req<HarvestLot & { usedByWines: { id: string; vessel: string; pct: number }[] }>(
+      `/harvest-lots/${encodeURIComponent(id)}`,
+    ),
   createHarvest: (input: {
     farmId: string; cepaId: string; kg: number; deliveredOn: string; brix?: number;
   }) => post<HarvestLot>("/harvest-lots", input),
   wineLots: () => req<WineLot[]>("/wine-lots"),
+  wineLot: (id: string) =>
+    req<WineLot & {
+      sources: { id: string; pct: number; kg: number; deliveredOn: string; cepa: string; farm: string }[];
+      usedByBottlingLots: { id: string; pct: number; state: string; published: boolean }[];
+      analysesCount: number;
+    }>(`/wine-lots/${encodeURIComponent(id)}`),
   createWine: (input: { vessel: string; startedOn?: string; sources: { id: string; pct: number }[] }) =>
     post<WineLot>("/wine-lots", input),
 
@@ -120,6 +179,21 @@ export const appApi = {
     productId: string; vintage: number; plannedQty: number; bottledOn: string;
     sources: { id: string; pct: number }[]; nutrition?: Record<string, number>;
   }) => post<BottlingLot>("/bottling-lots", input),
+  deleteLot: (id: string) => del<void>(`/bottling-lots/${encodeURIComponent(id)}`),
+  units: (id: string, opts: { state?: string; limit?: number; offset?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.state) q.set("state", opts.state);
+    if (opts.limit) q.set("limit", String(opts.limit));
+    if (opts.offset) q.set("offset", String(opts.offset));
+    const qs = q.toString();
+    const suffix = qs ? `?${qs}` : "";
+    return req<UnitInventory>(`/bottling-lots/${encodeURIComponent(id)}/units${suffix}`);
+  },
+  openUnit: (lotId: string, unitId: string) =>
+    post<{ id: string; state: string }>(
+      `/bottling-lots/${encodeURIComponent(lotId)}/units/${encodeURIComponent(unitId)}/open`,
+      {},
+    ),
   genCodes: (id: string) => post<{ count: number; units: Record<string, number> }>(`/bottling-lots/${id}/codes`, {}),
   closeLot: (id: string, actualQty: number) =>
     post<BottlingLot>(`/bottling-lots/${id}/close`, { actualQty }),
@@ -196,9 +270,15 @@ export const appApi = {
   unit: (code: string) =>
     req<UnitInfo>(`/v/${encodeURIComponent(code)}`),
   unitVerify: (code: string) =>
-    req<{ verified: boolean; codeHash?: string; proof?: { side: "left" | "right"; hash: string }[]; root?: string; reason?: string }>(
-      `/v/${encodeURIComponent(code)}/verify`,
-    ),
+    req<{
+      verified: boolean; codeHash?: string;
+      proof?: {
+        leafIndex: number;
+        treeSize: number;
+        siblings: { position: "left" | "right"; hash: string }[];
+      };
+      root?: string; reason?: string;
+    }>(`/v/${encodeURIComponent(code)}/verify`),
   scan: (code: string, scanId: string, country?: string) =>
     post<{ ok: boolean; state?: string; anomaly?: string | null; idempotent?: boolean }>(
       `/v/${encodeURIComponent(code)}/scan`, { scanId, ...(country ? { country } : {}) },

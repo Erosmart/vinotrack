@@ -52,7 +52,8 @@ const harvestSchema = z
 lotsRouter.get("/harvest-lots", (req, res) => {
   const rows = db
     .prepare(
-      `SELECT h.id, h.kg, h.delivered_at, h.brix, a.name AS farm, c.name AS cepa
+      `SELECT h.id, h.farm_id, h.cepa_id, h.kg, h.delivered_at, h.brix,
+              a.name AS farm, c.name AS cepa
        FROM harvest_lot h
        JOIN actor a ON a.id = h.farm_id
        JOIN actor_owner o ON o.actor_id = a.id
@@ -62,10 +63,40 @@ lotsRouter.get("/harvest-lots", (req, res) => {
     .all(res.locals.wineryId) as Record<string, unknown>[];
   res.json(
     rows.map((r) => ({
-      id: r.id, kg: r.kg, deliveredOn: r.delivered_at, brix: r.brix ?? null,
-      farmId: undefined, farm: r.farm, cepa: r.cepa,
+      id: r.id, farmId: r.farm_id, cepaId: r.cepa_id,
+      kg: r.kg, deliveredOn: r.delivered_at, brix: r.brix ?? null,
+      farm: r.farm, cepa: r.cepa,
     })),
   );
+});
+
+lotsRouter.get("/harvest-lots/:id", (req, res) => {
+  const row = db
+    .prepare(
+      `SELECT h.id, h.farm_id, h.cepa_id, h.kg, h.delivered_at, h.brix,
+              a.name AS farm, c.name AS cepa
+       FROM harvest_lot h
+       JOIN actor a ON a.id = h.farm_id
+       JOIN actor_owner o ON o.actor_id = a.id
+       JOIN cepa c ON c.id = h.cepa_id
+       WHERE h.id = ? AND o.winery_id = ?`,
+    )
+    .get(req.params.id, res.locals.wineryId) as Record<string, unknown> | undefined;
+  if (!row) return notFound(res, "cosecha");
+  const wines = db
+    .prepare(
+      `SELECT wl.id, wl.vessel, ws.pct
+       FROM wine_lot_source ws JOIN wine_lot wl ON wl.id = ws.wine_lot_id
+       WHERE ws.harvest_lot_id = ? AND wl.winery_id = ?
+       ORDER BY wl.id`,
+    )
+    .all(row.id as string, res.locals.wineryId) as Record<string, unknown>[];
+  res.json({
+    id: row.id, farmId: row.farm_id, cepaId: row.cepa_id,
+    kg: row.kg, deliveredOn: row.delivered_at, brix: row.brix ?? null,
+    farm: row.farm, cepa: row.cepa,
+    usedByWines: wines.map((w) => ({ id: w.id, vessel: w.vessel, pct: w.pct })),
+  });
 });
 
 lotsRouter.post("/harvest-lots", (req, res) => {
@@ -119,6 +150,49 @@ lotsRouter.get("/wine-lots", (req, res) => {
       sources: srcStmt.all(r.id as string),
     })),
   );
+});
+
+lotsRouter.get("/wine-lots/:id", (req, res) => {
+  const wine = ownedWine(req.params.id, res.locals.wineryId);
+  if (!wine) return notFound(res, "vino");
+  const sources = db
+    .prepare(
+      `SELECT ws.harvest_lot_id AS id, ws.pct, hl.kg, hl.delivered_at,
+              c.name AS cepa, a.name AS farm
+       FROM wine_lot_source ws
+       JOIN harvest_lot hl ON hl.id = ws.harvest_lot_id
+       JOIN cepa c ON c.id = hl.cepa_id
+       JOIN actor a ON a.id = hl.farm_id
+       WHERE ws.wine_lot_id = ?
+       ORDER BY ws.harvest_lot_id`,
+    )
+    .all(wine.id as string) as Record<string, unknown>[];
+  const bottlingLots = db
+    .prepare(
+      `SELECT b.id, b.state, b.published, bs.pct
+       FROM bottling_lot_source bs
+       JOIN bottling_lot b ON b.id = bs.bottling_lot_id
+       JOIN product p ON p.id = b.product_id
+       WHERE bs.wine_lot_id = ? AND p.winery_id = ?
+       ORDER BY b.id`,
+    )
+    .all(wine.id as string, res.locals.wineryId) as Record<string, unknown>[];
+  const analyses = db
+    .prepare(`SELECT COUNT(*) AS n FROM wine_analysis WHERE wine_lot_id = ?`)
+    .get(wine.id as string) as { n: number };
+  res.json({
+    id: wine.id,
+    vessel: wine.vessel,
+    startedOn: wine.started_at ?? null,
+    sources: sources.map((s) => ({
+      id: s.id, pct: s.pct, kg: s.kg, deliveredOn: s.delivered_at,
+      cepa: s.cepa, farm: s.farm,
+    })),
+    usedByBottlingLots: bottlingLots.map((b) => ({
+      id: b.id, pct: b.pct, state: b.state, published: b.published === 1,
+    })),
+    analysesCount: analyses.n,
+  });
 });
 
 lotsRouter.post("/wine-lots", (req, res) => {
@@ -213,7 +287,7 @@ function provenanceFor(lotId: string) {
 lotsRouter.get("/bottling-lots", (req, res) => {
   const rows = db
     .prepare(
-      `SELECT b.id, b.vintage, b.planned_qty, b.actual_qty, b.bottled_at, b.state,
+      `SELECT b.id, b.product_id, b.vintage, b.planned_qty, b.actual_qty, b.bottled_at, b.state,
               b.published, b.merkle_root IS NOT NULL AS has_merkle,
               p.name AS product, p.cultivar, p.format_ml
        FROM bottling_lot b JOIN product p ON p.id = b.product_id
@@ -222,7 +296,7 @@ lotsRouter.get("/bottling-lots", (req, res) => {
     .all(res.locals.wineryId) as Record<string, unknown>[];
   res.json(
     rows.map((r) => ({
-      id: r.id, product: r.product, cultivar: r.cultivar ?? null,
+      id: r.id, productId: r.product_id, product: r.product, cultivar: r.cultivar ?? null,
       vintage: r.vintage, plannedQty: r.planned_qty, actualQty: r.actual_qty,
       bottledOn: r.bottled_at, state: r.state,
       published: r.published === 1, hasMerkle: r.has_merkle === 1,
@@ -284,6 +358,109 @@ lotsRouter.get("/bottling-lots/:id", (req, res) => {
     merkleRoot: lot.merkle_root,
     snapshot: lot.snapshot_json ? JSON.parse(lot.snapshot_json) : null,
   });
+});
+
+const UNIT_STATES = new Set(["generated", "active", "scanned", "opened", "voided", "suspicious"]);
+
+function queryInt(value: unknown, fallback: number, min: number, max: number): number | null {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
+  const n = Number(value);
+  return n >= min && n <= max ? n : null;
+}
+
+lotsRouter.get("/bottling-lots/:id/units", (req, res) => {
+  const lot = ownedLot(req.params.id, res.locals.wineryId);
+  if (!lot) return notFound(res, "lote");
+  const limit = queryInt(req.query.limit, 100, 1, 500);
+  const offset = queryInt(req.query.offset, 0, 0, 1_000_000);
+  if (limit === null || offset === null)
+    return badRequest(res, "paginación inválida");
+  if (req.query.state !== undefined && typeof req.query.state !== "string")
+    return badRequest(res, "estado de unidad inválido");
+  const state = typeof req.query.state === "string" ? req.query.state : undefined;
+  if (state !== undefined && !UNIT_STATES.has(state))
+    return badRequest(res, "estado de unidad inválido");
+  const params: (string | number)[] = [lot.id];
+  let where = `bottling_lot_id = ?`;
+  if (state) {
+    where += ` AND state = ?`;
+    params.push(state);
+  }
+  const total = (
+    db.prepare(`SELECT COUNT(*) AS n FROM unit WHERE ${where}`).get(...params) as { n: number }
+  ).n;
+  const rowParams: (string | number)[] = [lot.id];
+  let stateFilter = "1=1";
+  if (state) {
+    stateFilter = "state = ?";
+    rowParams.push(state);
+  }
+  const rows = db
+    .prepare(
+      `WITH numbered AS (
+         SELECT id, code, code_hash, state, first_scan_at, scan_count,
+                ROW_NUMBER() OVER (ORDER BY rowid) AS serial
+         FROM unit WHERE bottling_lot_id = ?
+       )
+       SELECT id, code, code_hash, state, first_scan_at, scan_count, serial
+       FROM numbered WHERE ${stateFilter} ORDER BY serial LIMIT ? OFFSET ?`,
+    )
+    .all(...rowParams, limit, offset) as Record<string, unknown>[];
+  res.json({
+    lotId: lot.id,
+    total,
+    limit,
+    offset,
+    units: rows.map((u) => ({
+      id: u.id,
+      serial: u.serial,
+      code: u.code,
+      codeHash: u.code_hash,
+      state: u.state,
+      firstScanAt: u.first_scan_at ?? null,
+      scanCount: u.scan_count,
+    })),
+  });
+});
+
+lotsRouter.delete("/bottling-lots/:id", (req, res, next) => {
+  try {
+    const lot = ownedLot(req.params.id, res.locals.wineryId);
+    if (!lot) return notFound(res, "lote");
+    if (lot.state !== "draft" || lot.published === 1)
+      return res.status(409).json({ error: "solo se elimina un borrador no publicado" });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        `DELETE FROM invitation WHERE event_id IN (SELECT id FROM chain_event WHERE bottling_lot_id = ?)`,
+      ).run(lot.id);
+      db.prepare(
+        `DELETE FROM event_revocation WHERE event_id IN (SELECT id FROM chain_event WHERE bottling_lot_id = ?)`,
+      ).run(lot.id);
+      db.prepare(
+        `DELETE FROM doc_blob WHERE document_id IN (SELECT id FROM document WHERE bottling_lot_id = ?)`,
+      ).run(lot.id);
+      db.prepare(`DELETE FROM document WHERE bottling_lot_id = ?`).run(lot.id);
+      db.prepare(`DELETE FROM demo_publication WHERE lot_id = ?`).run(lot.id);
+      db.prepare(`DELETE FROM g1_receipt WHERE lot_id = ?`).run(lot.id);
+      db.prepare(
+        `DELETE FROM scan_event WHERE code IN (SELECT code FROM unit WHERE bottling_lot_id = ?)`,
+      ).run(lot.id);
+      db.prepare(`DELETE FROM unit WHERE bottling_lot_id = ?`).run(lot.id);
+      db.prepare(`DELETE FROM bottling_lot_source WHERE bottling_lot_id = ?`).run(lot.id);
+      db.prepare(`DELETE FROM chain_event WHERE bottling_lot_id = ?`).run(lot.id);
+      const r = db.prepare(`DELETE FROM bottling_lot WHERE id = ?`).run(lot.id);
+      if (r.changes !== 1) throw new Error("delete-lot");
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    res.status(204).end();
+  } catch (e) {
+    next(e);
+  }
 });
 
 /* ---------- seriales (unidades) ---------- */
@@ -355,8 +532,8 @@ lotsRouter.post("/bottling-lots/:id/close", (req, res, next) => {
       return res.status(400).json({ error: `actualQty no puede superar lo planificado (${lot.planned_qty})` });
 
     const units = db
-      .prepare(`SELECT id, code_hash FROM unit WHERE bottling_lot_id = ? ORDER BY rowid`)
-      .all(lot.id) as { id: string; code_hash: string }[];
+      .prepare(`SELECT id, code, code_hash FROM unit WHERE bottling_lot_id = ? ORDER BY rowid`)
+      .all(lot.id) as { id: string; code: string; code_hash: string }[];
 
     const w = db.prepare(`SELECT legal_name FROM winery WHERE id = ?`).get(lot.winery_id) as { legal_name: string };
     const snap = buildLotSnapshot({
@@ -383,7 +560,7 @@ lotsRouter.post("/bottling-lots/:id/close", (req, res, next) => {
         const voidStmt = db.prepare(`UPDATE unit SET state='voided' WHERE id=?`);
         for (const u of act) actStmt.run(u.id);
         for (const u of voided) voidStmt.run(u.id);
-        root = merkleRoot(act.map((u) => u.code_hash));
+        root = merkleRoot(act.map((u) => u.code));
       }
       db.prepare(
         `UPDATE bottling_lot SET state='closed', actual_qty=?, data_hash=?, merkle_root=?, snapshot_json=? WHERE id=?`,
@@ -446,7 +623,7 @@ lotsRouter.post("/bottling-lots/:id/recall", (req, res) => {
   res.json(publicLot(ownedLot(lot.id, res.locals.wineryId) as LotDb));
 });
 
-// G1 no existe todavía: siempre honesto, nunca un falso "anclado".
+// El anclaje directo no está configurado: siempre honesto, nunca un falso "anclado".
 lotsRouter.post(["/bottling-lots/:id/anchor", "/events/:id/anchor"], (_req, res) => {
   res.status(503).json({
     code: "REGISTRY_UNAVAILABLE",
@@ -487,7 +664,8 @@ lotsRouter.get("/bottling-lots/:id/codes.csv", (req, res) => {
   if (!lot) return notFound(res, "lote");
   const units = db
     .prepare(
-      `SELECT code, state, rowid AS seq FROM unit WHERE bottling_lot_id = ? ORDER BY rowid`,
+      `SELECT code, state, ROW_NUMBER() OVER (ORDER BY rowid) AS seq
+       FROM unit WHERE bottling_lot_id = ? ORDER BY rowid`,
     )
     .all(lot.id) as { code: string; state: string; seq: number }[];
   const lines = ["serial,code,url,state"];
@@ -606,7 +784,7 @@ lotsRouter.get("/bottling-lots/:id/scans", (req, res) => {
   );
   const anomalies = db
     .prepare(
-      `SELECT approx_country, created_at, anomaly FROM scan_event
+      `SELECT code, approx_country, created_at, anomaly FROM scan_event
        WHERE code IN (SELECT code FROM unit WHERE bottling_lot_id = ?)
          AND anomaly IS NOT NULL ORDER BY created_at DESC LIMIT 20`,
     )

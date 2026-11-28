@@ -264,6 +264,7 @@ ensureColumn("bottling_lot", "snapshot_json", "snapshot_json TEXT");
 ensureColumn("bottling_lot", "recalled_reason", "recalled_reason TEXT");
 ensureColumn("scan_event", "scan_id", "scan_id TEXT");
 ensureColumn("scan_event", "anomaly", "anomaly TEXT");
+ensureColumn("operator", "disabled_at", "disabled_at TEXT");
 // document no tenía created_at en el esquema base — ALTER no admite
 // defaults no constantes, así que las altas lo fijan con datetime('now').
 ensureColumn("document", "created_at", "created_at TEXT");

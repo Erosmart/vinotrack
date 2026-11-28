@@ -104,14 +104,18 @@ export function destroySession(token: string) {
 export function lookupSession(token: string): SessionInfo | null {
   const row = db
     .prepare(
-      `SELECT s.operator_id, s.winery_id, o.email, s.expires_at
+      `SELECT s.operator_id, s.winery_id, o.email, s.expires_at, o.disabled_at
        FROM session s JOIN operator o ON o.id = s.operator_id
        WHERE s.token_hash = ?`,
     )
     .get(sha256hex(token)) as
-    | { operator_id: string; winery_id: string; email: string; expires_at: string }
+    | { operator_id: string; winery_id: string; email: string; expires_at: string; disabled_at: string | null }
     | undefined;
   if (!row) return null;
+  if (row.disabled_at) {
+    db.prepare(`DELETE FROM session WHERE token_hash = ?`).run(sha256hex(token));
+    return null;
+  }
   if (new Date(row.expires_at).getTime() < Date.now()) {
     db.prepare(`DELETE FROM session WHERE token_hash = ?`).run(sha256hex(token));
     return null;
