@@ -12,6 +12,10 @@ dentro de cada uno, el orden sigue el "Orden de desarrollo sugerido" (spec §5):
 
 ## Group 1 — Smart Contract (Soroban, `contracts/batch_registry`)
 
+Blueprint detallado, decisiones de diseño y criterios de aceptación:
+[`docs/G1_SMART_CONTRACT.md`](G1_SMART_CONTRACT.md). Validar esa estructura
+antes de implementar la ABI final.
+
 - [ ] `register_actor(address, role)` — bodega/finca/lab/auditor/importador
 - [ ] `register_batch(batch_id, data_hash, merkle_root)` — firma bodega → `anchored`
 - [ ] `add_event(batch_id, event_hash, kind)` — eventos de cualquier etapa
