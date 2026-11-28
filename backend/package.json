@@ -13,7 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^13.1.0",
+    "@stellar/stellar-sdk": "^17.4.0",
     "@types/pdfkit": "^0.17.7",
     "express": "^4.21.2",
     "pdfkit": "^0.21.0",

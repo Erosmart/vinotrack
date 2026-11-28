@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
-import { scanLimiter } from "../services/auth.js";
-import { merkleProof, verifyProof } from "../services/merkle.js";
+import { scanLimiter, rateLimited } from "../services/auth.js";
+import { buildMerkleTree, verifyProof, type MerkleTree } from "../services/merkle.js";
+import { leafHash } from "../services/merkle.js";
 import { ELABEL_I18N } from "./helpers.js";
+import { enqueueWrite, chainWritesEnabled, chainWriteStatus, pilotAdminKeypair, UNIT_STATE } from "../services/chain.js";
 
 // ===== Rutas públicas por unidad (/v/:code) — SOLO lectura de lotes
 // publicados. GET nunca registra escaneo (Reg. (UE) 2021/2117); el scan
@@ -15,6 +17,7 @@ const SCAN_WINDOW_MS = 6 * 60 * 60 * 1000; // ventana "corta" para geo
 
 interface UnitJoin {
   unit_id: string;
+  unit_code: string;
   unit_state: string;
   unit_code_hash: string;
   first_scan_at: string | null;
@@ -32,7 +35,7 @@ interface UnitJoin {
 }
 
 const UNIT_SQL = `
-  SELECT u.id AS unit_id, u.state AS unit_state, u.code_hash AS unit_code_hash,
+  SELECT u.id AS unit_id, u.code AS unit_code, u.state AS unit_state, u.code_hash AS unit_code_hash,
          u.first_scan_at, u.scan_count,
          b.id AS lot_id, b.state AS lot_state, b.published, b.recalled_reason,
          b.snapshot_json, b.data_hash, b.merkle_root,
@@ -46,29 +49,72 @@ function loadUnit(code: string): UnitJoin | undefined {
   return db.prepare(UNIT_SQL).get(code) as UnitJoin | undefined;
 }
 
-// Hojas del árbol: code_hash de las unidades ELIGIBLES del lote.
+// Hojas del árbol: códigos brutos de las unidades ELIGIBLES del lote.
 // El conjunto es fijo desde el cierre — un escaneo cambia el estado pero
 // JAMÁS saca la hoja (si no, todas las pruebas hermanas quedarían rotas).
 function activeLeaves(lotId: string): string[] {
   return (
     db
       .prepare(
-        `SELECT code_hash FROM unit
+        `SELECT code FROM unit
          WHERE bottling_lot_id = ?
            AND state IN ('active','scanned','suspicious','opened')
-         ORDER BY code_hash`,
+         ORDER BY code`,
       )
-      .all(lotId) as { code_hash: string }[]
-  ).map((r) => r.code_hash);
+      .all(lotId) as { code: string }[]
+  ).map((r) => r.code);
+}
+
+// Caché LRU de árboles construidos. El conjunto de hojas de un lote cerrado
+// es INMUTABLE (las unidades solo transitan active→scanned/suspicious/opened,
+// nunca salen del conjunto), así que la clave lotId:merkleRoot es estable para
+// siempre. Sin esto, cada GET público re-hasheaba miles de hojas en el hilo
+// principal (~350 ms para 10 200 hojas) — un puñado de requests anónimos
+// concurrentes congelaba todo el proceso.
+const TREE_CACHE_MAX = 8;
+const treeCache = new Map<string, MerkleTree>();
+
+function treeFor(lotId: string, merkleRoot: string): MerkleTree | null {
+  const key = `${lotId}:${merkleRoot}`;
+  const hit = treeCache.get(key);
+  if (hit) {
+    // refrescar posición LRU
+    treeCache.delete(key);
+    treeCache.set(key, hit);
+    return hit;
+  }
+  const leaves = activeLeaves(lotId);
+  if (!leaves.length) return null;
+  let tree: MerkleTree;
+  try {
+    tree = buildMerkleTree(leaves);
+  } catch {
+    return null;
+  }
+  // Aun cuando la raíz reconstruida NO reproduzca la comprometida (lotes
+  // legacy cerrados con la convención vieja, o hojas alteradas), el árbol se
+  // cachea igual: verifyProof contra la raíz comprometida es la compuerta
+  // honesta y reportará verified:false — nunca un falso positivo ni un
+  // engañoso "lote sin seriales".
+  treeCache.set(key, tree);
+  if (treeCache.size > TREE_CACHE_MAX) {
+    const oldest = treeCache.keys().next().value;
+    if (oldest !== undefined) treeCache.delete(oldest);
+  }
+  return tree;
 }
 
 function proofFor(u: UnitJoin) {
   if (!u.merkle_root) return null;
   try {
-    const leaves = activeLeaves(u.lot_id);
-    const steps = merkleProof(leaves, u.unit_code_hash);
-    const valid = verifyProof(u.unit_code_hash, steps, u.merkle_root);
-    return { codeHash: u.unit_code_hash, steps, root: u.merkle_root, valid };
+    const tree = treeFor(u.lot_id, u.merkle_root);
+    if (!tree) return null;
+    const proof = tree.proof(u.unit_code);
+    if (!proof) return null;
+    const valid = verifyProof(u.unit_code, proof, u.merkle_root);
+    // el codeHash se RECOMPUTA del código bruto: la columna almacenada puede
+    // arrastrar valores legacy pre-corrección; la hoja canónica manda.
+    return { codeHash: leafHash(u.unit_code), proof, root: u.merkle_root, valid };
   } catch {
     return null;
   }
@@ -96,6 +142,9 @@ function lotSummary(u: UnitJoin) {
     recalledReason: u.lot_state === "recalled" ? u.recalled_reason : null,
     dataHash: u.data_hash,
     hasReceipt,
+    // estado del anclaje on-chain — la verificación pública muestra el badge
+    // y el link al explorer cuando la escritura está confirmada en testnet
+    chain: chainWriteStatus("register_batch", u.lot_id),
     snapshot: snap,
     elabelI18n: ELABEL_I18N,
   };
@@ -136,7 +185,12 @@ function gate(u: UnitJoin | undefined) {
   return null; // seguir
 }
 
-unitsRouter.get("/v/:code", (req, res) => {
+// Rate limit de lectura pública: la caché de árboles vuelve barata la
+// verificación, pero el endpoint sigue siendo anónimo y golpea la DB.
+const publicReadLimiter = (req: Parameters<typeof rateLimited>[0], res: Parameters<typeof rateLimited>[1], next: Parameters<typeof rateLimited>[2]) =>
+  rateLimited(req, res, next, "public-read", Math.max(1, Number(process.env.RATE_LIMIT_PUBLIC_READ) || 120));
+
+unitsRouter.get("/v/:code", publicReadLimiter, (req, res) => {
   const u = loadUnit(req.params.code);
   const g = gate(u);
   if (g) return res.status(g.status).json(g.body);
@@ -150,14 +204,14 @@ unitsRouter.get("/v/:code", (req, res) => {
     },
     lot: lotSummary(u!),
     merkle: proof
-      ? { codeHash: proof.codeHash, steps: proof.steps, root: proof.root, verified: proof.valid }
+      ? { codeHash: proof.codeHash, proof: proof.proof, root: proof.root, verified: proof.valid }
       : { note: "lote sin seriales — verificación de lote solamente" },
     registry: "local",
     note: "Verificación local del registro de la bodega — sin anclaje en Stellar.",
   });
 });
 
-unitsRouter.get("/v/:code/verify", (req, res) => {
+unitsRouter.get("/v/:code/verify", publicReadLimiter, (req, res) => {
   const u = loadUnit(req.params.code);
   const g = gate(u);
   if (g) return res.status(g.status).json({ ...g.body, verified: false });
@@ -167,7 +221,7 @@ unitsRouter.get("/v/:code/verify", (req, res) => {
   res.json({
     verified: proof.valid,
     codeHash: proof.codeHash,
-    proof: proof.steps,
+    proof: proof.proof,
     root: proof.root,
     registry: "local",
   });
@@ -182,6 +236,31 @@ const scanSchema = z
     scanId: z.string().min(8).max(80),
   })
   .strict();
+
+
+/* Encola set_unit_state on-chain para una transición real de estado.
+   Lo firma el admin piloto como operador global — no requiere firma de la
+   bodega, así que los scans anónimos escriben sin fricción. El code_hash es
+   la MISMA hoja Merkle domain-separated que compromete el lote. Llamar
+   siempre dentro de transacción SQLite. */
+const CHAIN_UNIT_STATE: Record<string, number> = {
+  active: UNIT_STATE.Active,
+  scanned: UNIT_STATE.Scanned,
+  opened: UNIT_STATE.Opened,
+  voided: UNIT_STATE.Voided,
+  suspicious: UNIT_STATE.Suspicious,
+};
+function enqueueUnitStateWrite(code: string, newState: string) {
+  if (!chainWritesEnabled()) return;
+  const admin = pilotAdminKeypair();
+  const chainState = CHAIN_UNIT_STATE[newState];
+  if (!admin || !chainState) return;
+  enqueueWrite("set_unit_state", `${code}:${newState}`, {
+    codeHash: leafHash(code),
+    newState: chainState,
+    operator: admin.publicKey(),
+  });
+}
 
 unitsRouter.post("/v/:code/scan", scanLimiter, (req, res, next) => {
   try {
@@ -251,6 +330,12 @@ unitsRouter.post("/v/:code/scan", scanLimiter, (req, res, next) => {
         `UPDATE unit SET state=?, scan_count=scan_count+1,
            first_scan_at=COALESCE(first_scan_at, datetime('now')) WHERE id=?`,
       ).run(newState, u!.unit_id);
+      // transición on-chain: cada cambio de estado de la botella se ancla en
+      // testnet — evidencia pública de consumo/anomalía. Solo cuando el
+      // estado REALMENTE cambia (los re-escaneos no generan escritura).
+      if (newState !== u!.unit_state) {
+        enqueueUnitStateWrite(req.params.code, newState);
+      }
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");

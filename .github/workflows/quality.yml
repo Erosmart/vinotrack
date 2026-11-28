@@ -1,0 +1,37 @@
+name: VinoTrack G2 y G3
+on: [pull_request, push, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  recorrido:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci --prefix backend && npm ci --prefix frontend
+      - run: npm --prefix backend run build && npm --prefix backend test
+      - run: npm --prefix frontend run build
+      - run: python -m pip install -r tests/e2e/requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/e2e/test_herbario.py
+      - run: python tests/e2e/test_app.py
+      - name: Probar imagen final sin claves ni acceso a Stellar
+        shell: bash
+        run: |
+          docker build --tag vinotrack:ci .
+          docker run --detach --name vinotrack-ci --publish 127.0.0.1:3499:3000 \
+            --env PUBLIC_BASE_URL=https://vino.example.invalid vinotrack:ci
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3499/health
+          curl -fsS http://127.0.0.1:3499/app | grep -q 'id="root"'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3499/api/bottling-lots)" = 401

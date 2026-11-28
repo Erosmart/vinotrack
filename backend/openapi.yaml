@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Vinotrack API
-  version: 0.3.0
+  version: 0.4.0
   description: >-
     Un solo proceso Express sirve /api en tres modos excluyentes:
     HERBARIO_DEMO=1 (demo de un operador, sin auth, semillas ficticias),
@@ -74,7 +74,7 @@ paths:
                 password: { type: string }
       responses:
         "200": { description: "Sesión {winery,operator} + cookie" }
-        "401": { description: Credenciales inválidas }
+        "401": { description: Credenciales inválidas o operador deshabilitado }
         "429": { description: Rate limit }
     get:
       summary: whoami de la sesión actual
@@ -90,6 +90,82 @@ paths:
       responses:
         "204": { description: Sesión destruida }
         "401": { description: Sin sesión }
+  /winery:
+    get:
+      summary: "Perfil privado de la bodega actual: {id,name,cuit,invNumber,address,stellarAccount}"
+      responses:
+        "200": { description: Perfil }
+        "401": { description: Sin sesión }
+    patch:
+      summary: >-
+        Actualiza campos del perfil {name?,cuit?,invNumber?,address?,stellarAccount?};
+        null limpia campos opcionales. stellarAccount debe ser una cuenta pública
+        Ed25519 válida. Los snapshots de lotes cerrados no se reescriben.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Perfil actualizado }
+        "400": { description: Datos inválidos / sin cambios }
+        "401": { description: Sin sesión }
+        "403": { description: Requiere rol admin }
+  /operators:
+    get:
+      summary: "Operadores de la bodega: [{id,email,role,createdAt,disabledAt,current}] — role admin|operator"
+      responses:
+        "200": { description: Lista de operadores }
+        "401": { description: Sin sesión }
+    post:
+      summary: >-
+        Crear operador adicional de la misma bodega {email,password}; email
+        único global normalizado; máximo 50 por bodega. Roles mínimos: el
+        primer operador del signup es 'admin' y solo un admin gestiona
+        operadores y perfil; los creados entran como 'operator' (panel
+        operativo completo pero sin gestión de cuentas) → 403 para no-admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        "201": { description: Operador creado (role 'operator') }
+        "400": { description: Datos inválidos }
+        "401": { description: Sin sesión }
+        "403": { description: Requiere rol admin }
+        "409": { description: Email duplicado / límite alcanzado }
+  /operators/{id}/disable:
+    post:
+      summary: >-
+        Baja lógica idempotente de un operador de la misma bodega (solo
+        admin). Invalida sus sesiones y bloquea login. No permite auto-baja,
+        dejar la bodega sin operadores activos NI sin administradores activos
+        (protección anti-lockout).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Operador deshabilitado }
+        "400": { description: Intento de auto-baja }
+        "401": { description: Sin sesión }
+        "403": { description: Requiere rol admin }
+        "404": { description: Ajeno/inexistente }
+        "409": { description: Último operador o último administrador activo }
+  /operators/{id}/enable:
+    post:
+      summary: Reactivación idempotente de un operador de la misma bodega
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Operador habilitado }
+        "401": { description: Sin sesión }
+        "403": { description: Requiere rol admin }
+        "404": { description: Ajeno/inexistente }
 
   # ===== catálogo (solo modo app, requiere sesión) =====
   /actors:
@@ -111,11 +187,37 @@ paths:
                 name: { type: string, maxLength: 160 }
                 role: { type: string, enum: [farm, supplier, lab, auditor, importer] }
                 location: { type: string, maxLength: 160 }
-                stellarAccount: { type: string }
+                stellarAccount: { type: string, description: "Cuenta pública Stellar Ed25519 válida (opcional)" }
       responses:
         "201": { description: Actor creado }
         "400": { description: Datos inválidos }
         "401": { description: Sin sesión }
+  /actors/{id}:
+    get:
+      summary: Actor propio (ajeno → 404)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Actor }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+    patch:
+      summary: >-
+        Edita {name?,role?,location?,stellarAccount?}; null limpia campos
+        opcionales. No hay borrado: el actor puede estar referenciado por la
+        trazabilidad histórica. Los snapshots cerrados conservan el valor congelado.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Actor actualizado }
+        "400": { description: Datos inválidos / sin cambios }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
   /cepas:
     get:
       summary: Catálogo de cepas regional (Malbec, Chardonnay, Torrontés, Bonarda, Syrah, Cabernet Sauvignon, Petit Verdot, Semillón)
@@ -129,11 +231,11 @@ paths:
         "401": { description: Sin sesión }
     post:
       summary: >-
-        SKU {name,cultivar,formatMl,region?,elabel} — elabel obligatorio:
+        SKU {name,cultivar?,formatMl,region?,elabel} — elabel obligatorio:
         {lang∈es|en|it|fr|pt|de, ingredients[1..60], allergens[],
         per100ml{energyKj,energyKcal,fatMg,saturatesMg,carbsMg,sugarsMg,
         proteinMg,saltMg}} — 8 unidades enteras 0..100000 acotadas.
-        cultivar debe existir en /cepas.
+        Si cultivar está presente debe existir en /cepas.
       requestBody:
         required: true
         content:
@@ -143,7 +245,6 @@ paths:
         "201": { description: SKU creado }
         "400": { description: e-label/cultivar inválido }
         "401": { description: Sin sesión }
-        "404": { description: Cepa desconocida }
   /products/{id}:
     get:
       summary: SKU propio (ajeno → 404)
@@ -151,6 +252,23 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: SKU }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+    patch:
+      summary: >-
+        Edita plantilla del SKU {name?,cultivar?,formatMl?,region?,elabel?};
+        null limpia cultivar/region. cultivar debe existir en /cepas. No hay
+        borrado: los lotes cerrados ya congelaron su snapshot y no se reescriben.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: SKU actualizado }
+        "400": { description: Datos/cepa inválidos / sin cambios }
         "401": { description: Sin sesión }
         "404": { description: Ajeno/inexistente }
 
@@ -173,14 +291,48 @@ paths:
         "400": { description: Datos inválidos }
         "401": { description: Sin sesión }
         "404": { description: Actor/cepa ajeno o inexistente }
+  /harvest-lots/{id}:
+    get:
+      summary: >-
+        Detalle de cosecha propia: identidad, finca/cepa declaradas y
+        usedByWines con los vinos que la referencian y su porcentaje.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Cosecha con trazabilidad de uso }
+        "401": { description: Sin sesión }
+        "404": { description: Ajena/inexistente }
+    patch:
+      summary: >-
+        Corrección de errores de carga {kg?,deliveredOn?,brix?}. Finca y cepa
+        son identidad de la procedencia y no se reescriben; los snapshots
+        cerrados no se afectan.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Cosecha actualizada }
+        "400": { description: Datos inválidos / sin cambios }
+        "401": { description: Sin sesión }
+        "404": { description: Ajena/inexistente }
   /wine-lots:
     get:
-      summary: Vinos de origen propios con fuentes
+      summary: >-
+        Vinos de origen propios con fuentes y balance de masa
+        {volumeLiters,consumedLiters,availableLiters} — disponible null si el
+        vino no declaró volumen (sin control, datos legacy).
       responses:
-        "200": { description: "[{id,vessel,startedOn,sources:[{id,pct}]}]" }
+        "200": { description: "[{id,vessel,startedOn,volumeLiters,consumedLiters,availableLiters,sources:[{id,pct}]}]" }
         "401": { description: Sin sesión }
     post:
-      summary: "{vessel,startedOn?,sources:[{id,pct}]} — % enteros suman 100, sin duplicados ni fuentes ajenas"
+      summary: >-
+        {vessel,startedOn?,volumeLiters?,sources:[{id,pct}]} — % enteros suman 100,
+        sin duplicados ni fuentes ajenas. volumeLiters activa el control de
+        balance de masa: los embotellados no pueden excederlo.
       requestBody:
         required: true
         content:
@@ -191,6 +343,36 @@ paths:
         "400": { description: Mezcla inválida }
         "401": { description: Sin sesión }
         "404": { description: Fuente ajena }
+  /wine-lots/{id}:
+    get:
+      summary: >-
+        Detalle del vino propio: fuentes enriquecidas (cosecha, cepa, finca,
+        kg, fecha, %), usedByBottlingLots y analysesCount.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Vino con procedencia y uso }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+    patch:
+      summary: >-
+        Corrección de metadatos del vino {vessel?,startedOn?,volumeLiters?}.
+        Las fuentes de mezcla son inmutables (los snapshots las citan); un
+        error de fuentes exige crear un vino nuevo. volumeLiters no puede
+        bajar por debajo de lo ya consumido en embotellados cerrados → 409.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Vino actualizado con balance }
+        "400": { description: Datos inválidos / sin cambios }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+        "409": { description: Volumen menor que lo ya embotellado }
   /wine-lots/{id}/analysis:
     post:
       summary: >-
@@ -233,7 +415,9 @@ paths:
     get:
       summary: >-
         App: lotes propios con estado/unidades. Demo: lotes del operador
-        único (sin auth). Ambos: solo propios.
+        único (sin auth). Ambos: solo propios. Cada fila incluye el campo
+        chain {status,txHash,ledger,explorer} con el estado de la escritura
+        register_batch en Stellar Testnet (null si el pipeline no la encoló).
       responses:
         "200": { description: Lista de lotes }
         "401": { description: "App: sin sesión" }
@@ -241,6 +425,9 @@ paths:
       summary: >-
         App: {productId,vintage,plannedQty,bottledOn,sources:[{id,pct}],
         nutrition?,materials?} — fuentes = wine_lots propios, % suman 100.
+        materials (insumos secos) es privado y vuelve en GET del detalle.
+        Si algún vino fuente declaró volumen y lo planificado lo excede → 409
+        (balance de masa; el cierre revalida con la cantidad real).
         Demo: {product,vintage,plannedQty,bottledOn} contra fixture.
       requestBody:
         required: true
@@ -252,17 +439,64 @@ paths:
         "400": { description: Datos/mezcla inválidos }
         "401": { description: "App: sin sesión" }
         "404": { description: Producto/fuente ajena (app) }
+        "409": { description: Volumen insuficiente en algún vino fuente }
   /bottling-lots/{id}:
     get:
       summary: >-
         Lote propio: snapshot, dataHash, merkleRoot, unidades por estado,
-        fuentes. Ajeno → 404. Demo: mismo shape sobre fixture.
+        fuentes. Incluye chain {status,txHash,ledger,explorer} del anclaje
+        on-chain (null si no aplica). Ajeno → 404. Demo: mismo shape sobre fixture.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Lote }
         "401": { description: "App: sin sesión" }
         "404": { description: Ajeno/inexistente }
+    delete:
+      summary: >-
+        Elimina completamente un borrador no publicado (seriales, fuentes,
+        documentos, eventos e invitaciones asociadas) en una transacción.
+        Lotes cerrados/publicados/retirados → 409 porque forman historial.
+        Un borrador con invitaciones ya ACUSADAS por terceros → 409 también:
+        hay interacción externa registrada que no se borra en silencio.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Borrador eliminado }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+        "409": { description: No es un borrador no publicado }
+  /bottling-lots/{id}/units:
+    get:
+      summary: >-
+        Inventario privado paginado de unidades del lote:
+        ?state=generated|active|scanned|opened|voided|suspicious,
+        ?limit=1..500 (default 100), ?offset≥0. Devuelve
+        {lotId,total,limit,offset,units:[{id,serial,code,codeHash,state,
+        firstScanAt,scanCount}]}. Necesario para operar /units/{unitId}/open.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: state, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: Página de unidades }
+        "400": { description: Paginación/estado inválido }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+  /bottling-lots/{id}/units/{unitId}/open:
+    post:
+      summary: >-
+        Marca una unidad propia como opened. Solo active/scanned/suspicious;
+        generated/voided/opened → 409. No altera el conjunto Merkle cerrado.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: unitId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{id,state:'opened'}" }
+        "401": { description: Sin sesión }
+        "404": { description: Lote/unidad ajena o inexistente }
+        "409": { description: Estado de unidad inválido }
   /bottling-lots/{id}/codes:
     post:
       summary: >-
@@ -283,9 +517,13 @@ paths:
       summary: >-
         Cierre atómico: activa los primeros actualQty seriales, anula el
         excedente, congela snapshot (bodega, SKU, cepa, región, e-label,
-        provenance) + dataHash + merkle_root sobre hojas elegibles
-        (active/scanned/suspicious/opened). Reintento idéntico OK;
-        distinto → 409. Demo: mismo contrato sobre fixture.
+        provenance) + dataHash + merkle_root RFC 6962 sobre los códigos
+        brutos elegibles (active/scanned/suspicious/opened), con hoja
+        sha256(0x00||utf8(code)) y nodo sha256(0x01||left||right) binario.
+        Reintento idéntico OK; distinto → 409. Revalida balance de masa con
+        la cantidad REAL: si excede el volumen declarado de algún vino fuente
+        (descontando lo ya consumido por otros cierres) → 409.
+        Demo: mismo contrato sobre fixture.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -304,7 +542,11 @@ paths:
         "409": { description: Conflicto o estado inválido }
   /bottling-lots/{id}/publish:
     post:
-      summary: Publica la ficha local (idempotente; nunca anclaje) — solo cerrado
+      summary: >-
+        Publica la ficha (idempotente) — solo cerrado. Con el pipeline de
+        testnet configurado encola register_batch en la misma transacción
+        local: la escritura on-chain es asíncrona y la respuesta trae
+        chain.status 'pending' hasta que el worker la confirma en el ledger.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -391,8 +633,12 @@ paths:
       summary: >-
         CSV serial,código,url absoluta (PUBLIC_BASE_URL),estado — celdas
         fórmula sanitizadas; el código crudo conserva prefijo alfabético.
+        Por defecto solo unidades IMPRIMIBLES (nunca voided) — es el artefacto
+        de imprenta. ?includeVoided=1 agrega las anuladas para control de
+        destrucción de excedentes, marcadas en la columna state.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: includeVoided, in: query, schema: { type: string, enum: ["1"] }, description: "incluir unidades anuladas (control de destrucción)" }
       responses:
         "200": { description: text/csv }
         "401": { description: "App: sin sesión" }
@@ -401,17 +647,19 @@ paths:
     get:
       summary: >-
         PDF imprimible A4 de QR en grilla fija 3×3 por página
-        (?page= entero ≥1, &per= 1..9, default 9). Lote sin seriales →
-        hoja única con el QR del lote. Nunca genera miles de imágenes.
+        (?page= entero ≥1, &per= 1..9, default 9). Solo unidades IMPRIMIBLES
+        (las voided jamás van a una etiqueta física). Lote sin seriales →
+        hoja única con el QR del lote. Página fuera de rango en lote
+        serializado → 404 explícito. Nunca genera miles de imágenes.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: per, in: query, schema: { type: integer, minimum: 1, maximum: 9, default: 9 } }
       responses:
         "200": { description: application/pdf }
-        "400": { description: page/per inválidos }
+        "400": { description: page/per inválidos (enteros, page ≥ 1, per 1..9) }
         "401": { description: "App: sin sesión" }
-        "404": { description: Ajeno }
+        "404": { description: "Ajeno / página fuera de rango" }
   /bottling-lots/{id}/qr:
     get:
       summary: >-
@@ -425,7 +673,7 @@ paths:
         "404": { description: Ajeno/no publicado (demo) }
   /bottling-lots/{id}/scans:
     get:
-      summary: "Resumen de escaneos {lotId,byState:{state→n},anomalies:[{approx_country,created_at,anomaly}]}"
+      summary: "Resumen de escaneos {lotId,byState:{state→n},anomalies:[{code,approx_country,created_at,anomaly}]}"
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -528,6 +776,66 @@ paths:
         "401": { description: Sin sesión }
         "404": { description: Evento/actor ajeno }
         "409": { description: Evento revocado }
+  /invitations/revoke:
+    post:
+      summary: >-
+        {token} — revocación individual de UNA invitación sin revocar el
+        evento completo. Privada: la invitación debe pertenecer a un evento
+        de la bodega de la sesión. Idempotente.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties: { token: { type: string } }
+      responses:
+        "200": { description: "{revoked:true} (already:true si ya estaba)" }
+        "400": { description: Token ausente }
+        "401": { description: Sin sesión }
+        "404": { description: Invitación ajena/inexistente }
+  /documents/{id}/revoke:
+    post:
+      summary: >-
+        {reason} — invalidación de un PDF subido por error. Nunca borra el
+        archivo ni su hash (evidencia de auditoría): marca state=revoked con
+        motivo y fecha. El documento sigue descargable. Idempotente.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string, maxLength: 300 } }
+      responses:
+        "200": { description: "{id,revoked:true}" }
+        "400": { description: Motivo requerido }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+  /wine-analyses/{id}/revoke:
+    post:
+      summary: >-
+        {reason} — invalidación de un análisis subido por error, mismo
+        criterio que los documentos del lote. Idempotente.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string, maxLength: 300 } }
+      responses:
+        "200": { description: "{id,revoked:true}" }
+        "400": { description: Motivo requerido }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
   /invitations/{token}:
     get:
       summary: >-
@@ -537,7 +845,7 @@ paths:
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: "{event,actor,expiresAt,expired,acknowledged,revoked,notice}" }
+        "200": { description: "{event,actor,expiresAt,acknowledged,notice} — solo vigentes; expirada/revocada es 410, no un 200 con flags" }
         "404": { description: Token desconocido }
         "410": { description: Expirada o revocada }
   /invitations/{token}/acknowledge:
@@ -615,7 +923,10 @@ paths:
         "404": { description: Desconocido/no publicado }
   /v/{code}/verify:
     get:
-      summary: "{verified, codeHash, proof, root, registry:'local'} — verificación local sin anclar"
+      summary: >-
+        {verified, codeHash, proof:{leafIndex,treeSize,siblings:[{position,hash}]},
+        root, registry:'local'} — verificación local RFC 6962 sin anclar; la entrada
+        de la hoja es el código bruto visible, no codeHash.
       parameters:
         - { name: code, in: path, required: true, schema: { type: string } }
       responses:

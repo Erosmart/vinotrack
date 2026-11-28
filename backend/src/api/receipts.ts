@@ -2,7 +2,7 @@ import { Router } from "express";
 import { rpc } from "@stellar/stellar-sdk";
 import { db } from "../db.js";
 import { requireSession, rateLimited } from "../services/auth.js";
-import { g1Config, type G1Config } from "../services/g1.js";
+import { resolveG1, type G1Config } from "../services/g1.js";
 import {
   expectedBatch,
   readTestnetReceipt,
@@ -74,10 +74,10 @@ function expectedFor(lot: LotRow, cfg: G1Config): ExpectedBatch {
 
 export function createReceiptsRouter(opts: {
   read?: ReceiptRead;
-  config?: () => G1Config | null;
+  config?: (wineryId: string) => G1Config | null;
 } = {}) {
   const read = opts.read ?? defaultRead();
-  const cfg = opts.config ?? g1Config;
+  const cfg = opts.config ?? resolveG1;
   const r = Router();
 
   const receiptLimiter = (req: Parameters<typeof rateLimited>[0], res: Parameters<typeof rateLimited>[1], next: Parameters<typeof rateLimited>[2]) =>
@@ -92,10 +92,12 @@ export function createReceiptsRouter(opts: {
     if (!lot) return res.status(404).json({ error: "lote no encontrado" });
     if (!TX_HASH.test(String(req.body?.txHash ?? "")))
       return res.status(400).json({ error: "txHash debe ser el hash de 32 bytes en hex minúsculo" });
-    const c = cfg();
-    if (!c) return res.status(503).json({ code: "G1_NOT_CONFIGURED", error: "G1 no configurado en este servidor" });
-    if (c.wineryId !== res.locals.wineryId)
-      return res.status(404).json({ error: "lote no encontrado" }); // no filtrar la config
+    // resolución por bodega: el contrato es global del servidor y la
+    // cuenta sale del perfil de ESTA bodega (u override piloto). Sin
+    // resolución propia → 503 honesto: el lote ya es del llamante, no hay
+    // nada de otro tenant que filtrar.
+    const c = cfg(res.locals.wineryId as string);
+    if (!c) return res.status(503).json({ code: "G1_NOT_CONFIGURED", error: "la bodega no tiene cuenta Stellar declarada o el servidor no tiene contrato G1" });
     // lote cerrado+publicado, serializado y no retirado
     if (lot.published !== 1 || lot.state === "recalled" || !lot.data_hash || !lot.merkle_root)
       return res.status(409).json({ error: "el lote debe estar cerrado, publicado y sin retirar" });
@@ -178,10 +180,12 @@ export function createReceiptsRouter(opts: {
     void (async () => {
     const lot = db
       .prepare(
-        `SELECT id, state, published, data_hash, merkle_root, snapshot_json
-         FROM bottling_lot WHERE id = ? AND published = 1`,
+        `SELECT b.id, b.state, b.published, b.data_hash, b.merkle_root, b.snapshot_json,
+                p.winery_id AS owner_winery
+         FROM bottling_lot b JOIN product p ON p.id = b.product_id
+         WHERE b.id = ? AND b.published = 1`,
       )
-      .get(req.params.id) as LotRow | undefined;
+      .get(req.params.id) as (LotRow & { owner_winery: string }) | undefined;
     if (!lot) return res.status(404).json({ error: "ficha no encontrada" });
     if (lot.state === "recalled") return res.json({ status: "unavailable" });
 
@@ -190,8 +194,9 @@ export function createReceiptsRouter(opts: {
       .get(lot.id) as { contract_id: string; winery_account: string; tx_hash: string } | undefined;
     if (!row) return res.json({ status: "unregistered" });
 
-    const c = cfg();
-    // la config ACTUAL debe seguir siendo la misma identidad que registró
+    // identidad G1 de la bodega DUEÑA del lote — la resolución ACTUAL debe
+    // seguir siendo la misma que registró, o la evidencia queda unavailable
+    const c = cfg(lot.owner_winery);
     if (!c || c.contract !== row.contract_id || c.wineryPublicKey !== row.winery_account)
       return res.json({ status: "unavailable" });
 
@@ -205,7 +210,7 @@ export function createReceiptsRouter(opts: {
       const result = await read(expected, row.tx_hash);
       // A local recall or tenant remapping during RPC must win over the
       // earlier read, even if the contract still returns Anchored.
-      const current = ownedLot(lot.id, c.wineryId);
+      const current = ownedLot(lot.id, lot.owner_winery);
       if (!current || current.published !== 1 || current.state === "recalled" ||
           current.data_hash !== expected.dataHash || current.merkle_root !== expected.merkleRoot) {
         return res.json({ status: "unavailable" });

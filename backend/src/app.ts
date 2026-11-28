@@ -46,7 +46,15 @@ function modeConfig() {
 export async function createApp() {
   const { demo, appMode, prod, securePublic } = modeConfig();
   const app = express();
-  app.set("trust proxy", false); // req.ip = socket directo
+  // Confianza en proxy: 0 = req.ip es el socket directo (local/desarrollo).
+  // En PaaS detrás de UN proxy TLS (Railway, Fly, Render) TRUST_PROXY_HOPS=1:
+  // req.ip pasa a ser la entrada XFF que el edge escribió con la IP real del
+  // cliente. Sin esto TODO el tráfico comparte la IP del proxy y los rate
+  // limits por IP se convierten en un bucket global — cualquier usuario
+  // activo tiraría la verificación pública para todos. Nunca usar `true`:
+  // el cliente podría inyectar XFF a la izquierda y evadir los límites.
+  const trustHops = Math.max(0, Math.min(5, Number(process.env.TRUST_PROXY_HOPS ?? 0) || 0));
+  app.set("trust proxy", trustHops);
   app.use(express.json({ limit: "5mb" }));
 
   // Cabeceras conservadoras para TODA la API: nada de caché compartida
@@ -66,9 +74,11 @@ export async function createApp() {
   app.get("/api/mode", (_req, res) => {
     const body: Record<string, unknown> = { mode: appMode ? "app" : demo ? "demo" : "none" };
     if (appMode) {
-      void import("./services/g1.js").then(({ g1Config }) => {
-        res.json({ ...body, g1Configured: !!g1Config() });
-      });
+      void Promise.all([import("./services/g1.js"), import("./services/chain.js")]).then(
+        ([{ g1Configured }, { chainWritesEnabled }]) => {
+          res.json({ ...body, g1Configured: g1Configured(), chainWrites: chainWritesEnabled() });
+        },
+      );
       return;
     }
     res.json(body);
@@ -186,11 +196,28 @@ export async function createApp() {
     app.use((_req, res) => res.status(404).json({ error: "no encontrado" }));
   }
 
-  // Errores de parseo JSON → JSON, nunca stack ni HTML.
+  // Errores de body-parser/Express → JSON uniforme, nunca HTML ni stack.
+  // Sin esto un payload grande o malformado devolvía la página de error de
+  // Express con internals del proceso.
   app.use(
     (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
-      if (err instanceof SyntaxError) return res.status(400).json({ error: "JSON inválido" });
+      const e = err as { type?: string; status?: number } | null;
+      if (err instanceof SyntaxError || e?.type === "entity.parse.failed")
+        return res.status(400).json({ error: "JSON inválido" });
+      if (e?.type === "entity.too.large")
+        return res.status(413).json({ error: "cuerpo demasiado grande" });
+      if (e?.type === "entity.verify.failed" || e?.type === "encoding.unsupported" ||
+          e?.type === "charset.unsupported" || e?.type === "request.aborted")
+        return res.status(400).json({ error: "solicitud inválida" });
       next(err);
+    },
+  );
+  // catch-all final: cualquier error no manejado responde JSON genérico —
+  // el detalle queda en el log del servidor, jamás en la respuesta.
+  app.use(
+    (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      console.error("error no controlado:", err);
+      if (!res.headersSent) res.status(500).json({ error: "error interno" });
     },
   );
 

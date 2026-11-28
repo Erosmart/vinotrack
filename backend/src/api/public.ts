@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { db } from "../db.js";
 import { payloadHash } from "../services/hash.js";
+import { chainWriteStatus } from "../services/chain.js";
 import { ELABEL_I18N } from "./helpers.js";
 
 // ===== Ficha pública del lote (VINOTRACK_APP) =====
@@ -64,6 +65,10 @@ publicRouter.get("/l/:id", (req, res) => {
     .prepare(`SELECT 1 FROM g1_receipt WHERE lot_id = ?`)
     .get(String(lot.id));
 
+  // estado real del anclaje on-chain — la ficha pública jamás declara
+  // "anclado" sin una escritura confirmada en el contrato de testnet.
+  const chain = chainWriteStatus("register_batch", String(lot.id));
+  const anchored = chain?.status === "confirmed" && lot.state !== "recalled";
   res.json({
     payload: snapshot ?? {
       lot: lot.id, product: lot.product, cultivar: lot.cultivar,
@@ -74,6 +79,7 @@ publicRouter.get("/l/:id", (req, res) => {
     registry: "local",
     recalled: lot.state === "recalled",
     hasReceipt,
+    chain,
     recalledReason: lot.state === "recalled" ? lot.recalled_reason : null,
     timeline: events.map((e) => {
       let payload: Record<string, unknown> = {};
@@ -92,8 +98,12 @@ publicRouter.get("/l/:id", (req, res) => {
     elabelI18n: ELABEL_I18N,
     verify: {
       local: "/api/l/:id + /api/v/:code — recomputar SHA-256 del payload",
-      anchored: false,
-      note: "Sin anclaje en Stellar — registro local de la bodega.",
+      anchored,
+      note: anchored
+        ? "Anclado en Stellar Testnet — verificación de la bodega, sin certificación externa."
+        : chain && (chain.status === "pending" || chain.status === "submitted")
+          ? "Anclaje en Stellar Testnet en curso — la escritura está en cola o esperando confirmación."
+          : "Registro local de la bodega — sin anclaje confirmado en Stellar.",
     },
   });
 });
@@ -127,11 +137,22 @@ publicRouter.get("/l/:id/verify", (req, res) => {
       snapshotHashOk,
       registry: "local",
     },
-    testnet: {
-      status: "unavailable",
-      code: "REGISTRY_UNAVAILABLE",
-      error: "Contrato de G1 no configurado",
-    },
-    note: "Verificación local de la bodega — el anclaje Testnet está bloqueado hasta G1.",
+    testnet: (() => {
+      const chain = chainWriteStatus("register_batch", String(lot.id));
+      if (!chain) {
+        return {
+          status: "unavailable",
+          code: "REGISTRY_UNAVAILABLE",
+          error: "Sin escritura on-chain encolada para este lote",
+        };
+      }
+      return {
+        status: chain.status,
+        txHash: chain.txHash,
+        ledger: chain.ledger,
+        explorer: chain.explorer,
+      };
+    })(),
+    note: "Verificación de la bodega — el estado testnet refleja la escritura real del pipeline; confirmada no equivale a certificación externa.",
   });
 });

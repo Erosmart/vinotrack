@@ -1,0 +1,648 @@
+/* ============================================================
+   VinoTrack · Mesa de diseño — galería.css
+   Chrome de la mesa + cinco mundos visuales (mk-*)
+   ============================================================ */
+
+/* ---------- Base ---------- */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;min-height:100vh;
+  background:#17140f;color:#f0e7d4;
+  font-family:"Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.5;
+}
+::selection{background:#f2c14e;color:#17140f}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.92em}
+:focus-visible{outline:3px solid #f2c14e;outline-offset:2px;border-radius:3px}
+.mk-det>summary:focus-visible,.mesa__boton:focus-visible,.salto:focus-visible{outline-color:#f2c14e}
+.mk-surco :focus-visible{outline-color:#9c3a24}
+.mk-acta :focus-visible{outline-color:#4a1414}
+.mk-herbario :focus-visible{outline-color:#46573a}
+.mk-espectro :focus-visible{outline-color:#1d49c9}
+.mk-turno :focus-visible{outline-color:#f2c200}
+
+.salto{
+  position:absolute;left:-9999px;top:0;z-index:10;
+  background:#f2c14e;color:#17140f;padding:10px 16px;font-weight:700;text-decoration:none;border-radius:0 0 8px 0;
+}
+.salto:focus{left:0}
+
+/* ---------- Mesa (chrome estable) ---------- */
+.mesa{max-width:1180px;margin:0 auto;padding:30px 20px 6px}
+.mesa__titulo{
+  margin:0;font-family:Georgia,"Times New Roman",serif;
+  font-size:clamp(1.55rem,3.6vw,2.3rem);font-weight:700;letter-spacing:.01em;line-height:1.15;
+}
+.mesa__titulo-sep{color:#d9a441}
+.mesa__aviso{
+  display:inline-block;margin:10px 0 0;padding:4px 12px;
+  border:1px dashed rgba(240,231,212,.4);border-radius:999px;
+  font-size:.74rem;letter-spacing:.09em;text-transform:uppercase;color:#c9bb9c;
+}
+.mesa__controles{
+  display:flex;flex-wrap:wrap;gap:12px 26px;align-items:flex-end;
+  margin-top:20px;padding-bottom:16px;
+  border-bottom:1px solid rgba(240,231,212,.14);
+}
+.mesa__grupo{display:flex;flex-wrap:wrap;gap:8px}
+.mesa__grupo--vistas{gap:4px;padding:4px;border:1px solid rgba(240,231,212,.22);border-radius:12px;background:rgba(255,255,255,.03)}
+.mesa__boton{
+  appearance:none;border:1px solid rgba(240,231,212,.3);border-radius:9px;
+  background:transparent;color:#ece2cb;font:inherit;font-size:.88rem;
+  padding:8px 13px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:8px;
+  transition:background-color .15s,border-color .15s,color .15s,transform .1s;
+}
+.mesa__boton:hover{border-color:rgba(240,231,212,.6);background:rgba(255,255,255,.06)}
+.mesa__boton:active{transform:translateY(1px)}
+.mesa__boton[aria-pressed="true"]{
+  background:var(--acento,#9c3a24);border-color:var(--acento,#9c3a24);
+  color:var(--acento-tinta,#f6efe0);font-weight:600;
+}
+.mesa__boton--vista{border-radius:8px;padding:8px 16px;font-weight:600}
+.mesa__num{
+  font-family:ui-monospace,Consolas,monospace;font-size:.7rem;
+  border:1px solid currentColor;border-radius:4px;padding:1px 5px;opacity:.75;
+}
+.mesa__nota{margin:14px 0 0;max-width:72ch;font-family:Georgia,serif;font-size:1.04rem;color:#e9dfc8}
+.mesa__nota strong{color:#fff}
+.mesa__nota-cmp{display:block;margin-top:5px;font-family:"Segoe UI",system-ui,sans-serif;font-size:.84rem;font-style:normal;color:#a2977c}
+#lienzo{max-width:1180px;margin:20px auto 0;padding:0 20px 30px}
+.mesa__pie{border-top:1px solid rgba(240,231,212,.14);margin-top:8px;padding:18px 20px 30px;color:#a89c85;font-size:.8rem}
+.mesa__pie code{color:#c9bb9c}
+.mesa__noscript{max-width:60ch;margin:40px auto;padding:0 20px;color:#f0e7d4}
+
+/* acentos por concepto (para la mesa) */
+body[data-concepto="surco"]{--acento:#9c3a24;--acento-tinta:#f6efe0}
+body[data-concepto="acta"]{--acento:#571d1d;--acento-tinta:#f4efe1}
+body[data-concepto="turno"]{--acento:#f2c200;--acento-tinta:#12262c}
+body[data-concepto="herbario"]{--acento:#4a2c44;--acento-tinta:#f3e4d8}
+body[data-concepto="espectro"]{--acento:#1d49c9;--acento-tinta:#eef4ff}
+
+/* ============================================================
+   Base de las superficies (mk-*)
+   ============================================================ */
+.mk{
+  max-width:1060px;margin:0 auto;
+  border-radius:12px;overflow:hidden;
+  box-shadow:0 24px 60px rgba(0,0,0,.5),0 4px 14px rgba(0,0,0,.35);
+}
+.mk-ficha{padding:0}
+.mk-panel{padding:0}
+.mk-svg{display:block;width:100%;height:auto}
+.mk-det{margin-top:14px}
+.mk-det>summary{
+  cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:9px;
+  font-weight:600;font-size:.9rem;
+}
+.mk-det>summary::-webkit-details-marker{display:none}
+.mk-det>summary::before{
+  content:"";width:8px;height:8px;flex:none;
+  border-right:2px solid currentColor;border-bottom:2px solid currentColor;
+  transform:rotate(-45deg) translateY(-2px);transition:transform .15s;
+}
+.mk-det[open]>summary::before{transform:rotate(45deg) translateY(-1px)}
+.mk-det__cuerpo{margin-top:10px}
+.mk-det__cuerpo h3{font-size:.82rem;letter-spacing:.08em;text-transform:uppercase;margin:14px 0 6px}
+.mk-ev__aviso{font-size:.88rem;margin:0 0 10px}
+.mk-ev__datos{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 18px;margin:0 0 12px}
+.mk-ev__datos>div{display:flex;flex-direction:column}
+.mk-ev__datos dt{font-size:.72rem;letter-spacing:.07em;text-transform:uppercase}
+.mk-ev__datos dd{margin:0;font-family:ui-monospace,Consolas,monospace;font-size:.82rem;word-break:break-all}
+.mk-ev__sub{font-size:.78rem;letter-spacing:.09em;text-transform:uppercase;margin:14px 0 6px;font-weight:700}
+.mk-ev__niveles{list-style:none;margin:0;padding:0;display:grid;gap:5px}
+.mk-ev__niveles li{display:flex;justify-content:space-between;gap:12px;font-size:.85rem;border-bottom:1px dotted rgba(127,127,127,.4);padding-bottom:4px}
+.mk-ev__niveles b{font-weight:600;white-space:nowrap}
+.mk-sig{list-style:none;margin:0;padding:0;display:grid;gap:9px}
+.mk-sig li{display:flex;flex-direction:column;gap:1px}
+.mk-sig strong{font-weight:600}
+.mk-sig__meta{font-size:.82rem}
+.mk-hist{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.mk-hist li{display:grid;grid-template-columns:96px 1fr;gap:4px 14px;font-size:.88rem}
+.mk-hist time{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.mk-hist__a{font-weight:600}
+.mk-hist__d{grid-column:2;font-size:.84rem}
+.mk-hist__pendiente{opacity:.85;font-style:italic}
+.mk-prueba{margin-top:20px;padding-top:16px}
+.mk-prueba__estado{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 4px;font-size:.88rem}
+.mk-prueba__chip{
+  display:inline-block;padding:3px 10px;border-radius:999px;
+  font-size:.72rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  background:#333;color:#fff;
+}
+.mk-codigo{width:58px;height:58px;flex:none}
+.mk-etq__lista{margin:0;display:grid;gap:0}
+.mk-etq__fila{display:flex;justify-content:space-between;gap:14px;padding:6px 0;border-bottom:1px dotted rgba(127,127,127,.35)}
+.mk-etq__fila:last-child{border-bottom:0}
+.mk-etq__fila dt{font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;flex:none}
+.mk-etq__fila dd{margin:0;text-align:right;font-weight:600}
+.mk-etq__nota{font-size:.8rem;margin:8px 0 0}
+
+/* ============================================================
+   1 · Atlas de surcos — folio catastral en verde pino y arcilla
+   ============================================================ */
+.mk-surco{
+  --surco-papel:#f3ecd9;--surco-tinta:#143e36;--surco-arcilla:#9c3a24;
+  --surco-tenue:#4f6359;--surco-linea:rgba(20,62,54,.28);
+  background:var(--surco-papel);color:var(--surco-tinta);
+  font-family:Georgia,"Times New Roman",serif;
+}
+.mk-surco__papel{padding:clamp(18px,4vw,36px)}
+.mk-surco__mast{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;border-bottom:3px double var(--surco-tinta);padding-bottom:14px}
+.mk-surco__doc{margin:0 0 4px;font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:var(--surco-arcilla);font-weight:700}
+.mk-surco__producto{margin:0;font-size:clamp(1.7rem,4vw,2.5rem);font-weight:700;line-height:1.05}
+.mk-surco__mast-dr{display:grid;grid-template-columns:auto auto;gap:4px 22px;margin:0;font-size:.86rem}
+.mk-surco__mast-dr>div{display:flex;gap:8px}
+.mk-surco__mast-dr dt{font-style:italic;opacity:.9}
+.mk-surco__mast-dr dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+.mk-surco__cuerpo{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(210px,1fr);gap:clamp(16px,3vw,30px);margin-top:20px;align-items:start}
+.mk-surco__mapa{margin:0;border:1px solid var(--surco-linea);background:#faf4e6;padding:10px}
+.mk-surco__mapa figcaption,.mk-surco__mapa--panel figcaption{margin-top:8px;font-size:.76rem;font-style:italic;color:var(--surco-tenue);text-align:center}
+.mk-surco__mapa--panel{margin-top:0}
+.mk-surco__svg{border:1px solid var(--surco-linea)}
+.mk-surco__rejilla{stroke:rgba(20,62,54,.12);stroke-width:1}
+.mk-surco__estaciones line{stroke:var(--surco-arcilla);stroke-width:1.4}
+.mk-surco__estaciones text{font-size:9px;fill:var(--surco-arcilla);font-family:ui-monospace,Consolas,monospace}
+.mk-surco__curva{fill:none;stroke:var(--surco-tinta);stroke-width:1.1;opacity:.34}
+.mk-surco__curva--3,.mk-surco__curva--4{opacity:.5}
+.mk-surco__parcela{fill:rgba(156,58,36,.13);stroke:var(--surco-arcilla);stroke-width:2.4}
+.mk-surco__filas path{fill:none;stroke:var(--surco-tinta);stroke-width:1;opacity:.4}
+.mk-surco__rótulos text{font-family:ui-monospace,Consolas,monospace;fill:var(--surco-tinta)}
+.mk-surco__norte line{stroke:var(--surco-tinta);stroke-width:1.6}
+.mk-surco__norte path{fill:var(--surco-tinta)}
+.mk-surco__norte text{font-size:13px;font-weight:700}
+.mk-surco__area{font-size:11px;font-weight:700}
+.mk-surco__lote-plano{font-size:12px;font-weight:700;fill:var(--surco-arcilla)}
+.mk-surco__líder{stroke:var(--surco-arcilla);stroke-width:1;stroke-dasharray:3 3}
+.mk-surco__escala line{stroke:var(--surco-tinta);stroke-width:1.4}
+.mk-surco__escala text{font-size:9px}
+.mk-surco__marcas circle{fill:#faf4e6;stroke-width:1.8}
+.mk-surco__marca text{font-size:10px;font-weight:700;text-anchor:middle;font-family:Georgia,serif}
+.mk-surco__marca--hecho circle{fill:var(--surco-tinta);stroke:var(--surco-tinta)}
+.mk-surco__marca--hecho text{fill:#f3ecd9}
+.mk-surco__marca--actual circle{fill:var(--surco-arcilla);stroke:var(--surco-arcilla)}
+.mk-surco__marca--actual text{fill:#f6efe0}
+.mk-surco__marca--pendiente circle{stroke:var(--surco-tenue);stroke-dasharray:3 2}
+.mk-surco__marca--pendiente text{fill:var(--surco-tenue)}
+.mk-surco__datos{border-left:1px solid var(--surco-linea);padding-left:clamp(14px,2.5vw,26px)}
+.mk-surco__lista{margin:0;display:grid}
+.mk-surco__lista>div{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--surco-linea);font-size:.92rem}
+.mk-surco__lista dt{font-style:italic;color:var(--surco-tenue)}
+.mk-surco__lista dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
+.mk-surco__codigo{display:flex;align-items:center;gap:12px;margin:18px 0 0;color:var(--surco-tinta)}
+.mk-surco__codigo-txt{font-size:.72rem;font-style:italic;color:var(--surco-tenue)}
+.mk-surco__etiqueta{
+  margin-top:26px;padding:18px 20px 14px;
+  border:2px solid var(--surco-arcilla);background:#efe2cf;
+}
+.mk-surco .mk-etq__titulo,.mk-acta .mk-etq__titulo,.mk-turno .mk-etq__titulo,.mk-herbario .mk-etq__titulo,.mk-espectro .mk-etq__titulo{
+  margin:0 0 10px;font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;font-weight:700;
+}
+.mk-surco .mk-etq__titulo{color:var(--surco-arcilla)}
+.mk-surco .mk-etq__fila{border-bottom-color:rgba(156,58,36,.3)}
+.mk-surco .mk-det>summary{color:var(--surco-arcilla)}
+.mk-surco .mk-prueba__chip{background:var(--surco-tinta);color:var(--surco-papel)}
+.mk-surco__phead{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;border-bottom:3px double var(--surco-tinta);padding:20px clamp(18px,4vw,36px)}
+.mk-surco__sub{margin:10px 0 0;font-size:1.05rem}
+.mk-surco__split{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(280px,.8fr);gap:clamp(18px,3vw,32px);padding:clamp(18px,4vw,32px)}
+.mk-surco__indice{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.mk-surco__etapa{
+  display:grid;grid-template-columns:44px 1fr 14px;gap:12px;align-items:center;
+  padding:11px 10px;border-bottom:1px solid var(--surco-linea);font-size:.95rem;
+}
+.mk-surco__etapa-n{font-variant-numeric:tabular-nums;font-weight:700;color:var(--surco-arcilla);font-size:.85rem}
+.mk-surco__etapa-cuerpo{display:flex;flex-direction:column;gap:1px;min-width:0}
+.mk-surco__etapa-cuerpo small{font-style:italic;color:var(--surco-tenue);font-size:.8rem}
+.mk-surco__etapa-marca{width:11px;height:11px;border-radius:50%;border:1.6px solid var(--surco-tenue);justify-self:end}
+.mk-surco__etapa.hecho .mk-surco__etapa-marca{background:var(--surco-tinta);border-color:var(--surco-tinta)}
+.mk-surco__etapa.actual{background:rgba(156,58,36,.1)}
+.mk-surco__etapa.actual .mk-surco__etapa-marca{background:var(--surco-arcilla);border-color:var(--surco-arcilla);box-shadow:0 0 0 3px rgba(156,58,36,.2)}
+.mk-surco__etapa.siguiente .mk-surco__etapa-marca{border-style:dashed}
+.mk-surco__etapa.siguiente .mk-surco__etapa-cuerpo strong::after{content:" · siguiente";font-weight:400;font-style:italic;font-size:.78rem;color:var(--surco-arcilla)}
+.mk-chip-estado{
+  display:inline-block;padding:6px 14px;border:1.6px solid var(--surco-arcilla);border-radius:999px;
+  color:var(--surco-arcilla);font-size:.78rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:rgba(156,58,36,.07);
+}
+.mk-surco__quien,.mk-espectro__quien{padding:0 clamp(18px,4vw,36px) 6px}
+.mk-surco__sub2{margin:0 0 8px;font-size:.82rem;letter-spacing:.1em;text-transform:uppercase;color:var(--surco-arcilla)}
+.mk-surco__quien .mk-sig li{padding:8px 0;border-bottom:1px dotted var(--surco-linea)}
+.mk-surco__hist{margin:0 clamp(18px,4vw,36px) clamp(18px,4vw,32px);border-top:1px solid var(--surco-linea);padding-top:14px}
+.mk-surco .mk-det>summary,.mk-surco__hist>summary{color:var(--surco-arcilla)}
+.mk-surco__hist .mk-hist li{grid-template-columns:110px 1fr}
+.mk-surco__hist .mk-hist__d{grid-column:2}
+
+/* ============================================================
+   2 · Acta de bodega — folio archivístico en oxblood e marfil
+   ============================================================ */
+.mk-acta{
+  --acta-papel:#f4efe1;--acta-tinta:#4a1414;--acta-tenue:#7c5a4d;
+  --acta-linea:rgba(120,40,40,.35);--acta-regla:rgba(138,47,47,.4);
+  background:var(--acta-papel);color:var(--acta-tinta);
+  font-family:Georgia,"Times New Roman",serif;
+}
+.mk-acta__papel{position:relative;padding:clamp(20px,4.5vw,40px)}
+.mk-acta__guilloche{position:absolute;left:50%;top:96px;transform:translateX(-50%);width:min(400px,72%);height:210px;opacity:.12;pointer-events:none}
+.mk-acta__mast{text-align:center;position:relative}
+.mk-acta__doc{margin:0 0 6px;font-size:.74rem;letter-spacing:.2em;text-transform:uppercase;color:var(--acta-tenue)}
+.mk-acta__producto{margin:0;font-size:clamp(2rem,5vw,3rem);font-weight:700;letter-spacing:.02em}
+.mk-acta__sub{margin:8px 0 0;font-style:italic;color:var(--acta-tenue);font-size:1rem}
+.mk-acta__cuerpo{
+  position:relative;margin-top:26px;
+  background-image:repeating-linear-gradient(to bottom,transparent 0 35px,var(--acta-regla) 35px 36px);
+  padding-left:58px;
+}
+.mk-acta__cuerpo::before{content:"";position:absolute;left:44px;top:0;bottom:0;width:1px;background:var(--acta-regla)}
+.mk-acta__partida{
+  display:grid;grid-template-columns:34px 1fr auto;gap:14px;align-items:baseline;
+  height:36px;font-size:.98rem;
+}
+.mk-acta__folio{font-variant-numeric:tabular-nums;font-size:.8rem;color:var(--acta-tenue);text-align:right}
+.mk-acta__concepto{font-size:.8rem;letter-spacing:.1em;text-transform:uppercase;color:var(--acta-tenue);font-weight:400}
+.mk-acta__valor{margin:0;font-weight:700;text-align:right}
+.mk-acta__sello{position:absolute;right:clamp(8px,4vw,44px);bottom:clamp(60px,14vw,150px);width:clamp(110px,16vw,160px);color:var(--acta-tinta);opacity:.5;transform:rotate(-8deg);mix-blend-mode:multiply;pointer-events:none;z-index:2}
+.mk-acta__sello-svg{width:100%;height:auto}
+.mk-acta__sello-txt{font-size:10.5px;letter-spacing:2.5px;font-weight:700;fill:currentColor}
+.mk-acta__sello-centro{font-size:26px;font-weight:700;fill:currentColor}
+.mk-acta__sello-sub{font-size:9px;letter-spacing:1.5px;font-style:italic;fill:currentColor}
+.mk-acta__anexo{
+  position:relative;z-index:1;margin:30px 0 8px;padding:18px 20px 12px;
+  border:3px double var(--acta-tinta);background:#ece3cd;
+}
+.mk-acta .mk-etq__titulo{color:var(--acta-tinta)}
+.mk-acta .mk-etq__fila{border-bottom-color:var(--acta-linea)}
+.mk-acta .mk-det>summary{color:var(--acta-tinta)}
+.mk-acta .mk-prueba__chip{background:var(--acta-tinta);color:var(--acta-papel)}
+.mk-acta__phead{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding:clamp(18px,4vw,32px);border-bottom:3px double var(--acta-tinta)}
+.mk-acta__sello-chip{
+  display:inline-block;padding:7px 16px;border:2px solid var(--acta-tinta);border-radius:6px;
+  font-size:.78rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  transform:rotate(-2deg);background:rgba(74,20,20,.06);
+}
+.mk-acta__tramites{padding:clamp(16px,3vw,26px) clamp(18px,4vw,32px) 4px}
+.mk-acta__sub2{margin:0 0 12px;font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--acta-tenue)}
+.mk-acta__sellos{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:14px 26px}
+.mk-acta__sello-item{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:.82rem;text-align:center;max-width:120px}
+.mk-acta__sello-circulo{
+  width:46px;height:46px;border-radius:50%;border:2px solid var(--acta-tinta);
+  display:grid;place-items:center;font-variant-numeric:tabular-nums;font-weight:700;font-size:.85rem;
+}
+.mk-acta__sello-item.hecho .mk-acta__sello-circulo{background:var(--acta-tinta);color:var(--acta-papel)}
+.mk-acta__sello-item.actual .mk-acta__sello-circulo{border-width:3px;box-shadow:0 0 0 4px rgba(74,20,20,.12)}
+.mk-acta__sello-item.pendiente .mk-acta__sello-circulo{border-style:dashed;color:var(--acta-tenue)}
+.mk-acta__sello-nombre{font-size:.78rem}
+.mk-acta__tabla-wrap{padding:6px clamp(18px,4vw,32px) 10px;overflow-x:auto}
+.mk-acta__registro{width:100%;min-width:560px;border-collapse:collapse;font-size:.88rem}
+.mk-acta__registro th{
+  text-align:left;font-size:.72rem;letter-spacing:.1em;text-transform:uppercase;color:var(--acta-tenue);
+  border-bottom:2px solid var(--acta-tinta);padding:8px 10px 8px 0;font-weight:700;
+}
+.mk-acta__registro td{padding:9px 10px 9px 0;border-bottom:1px solid var(--acta-linea);vertical-align:middle}
+.mk-acta__mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,Consolas,monospace;font-size:.78rem}
+.mk-acta__firma{width:74px;height:auto;display:block}
+.mk-acta__fila-pendiente td{border-top:2px dashed var(--acta-tinta);border-bottom:0;font-style:italic}
+.mk-acta__quien{padding:4px clamp(18px,4vw,32px) 8px}
+.mk-acta__quien .mk-sig li{padding:8px 0;border-bottom:1px dotted var(--acta-linea)}
+.mk-acta__anexos{margin:0 clamp(18px,4vw,32px) clamp(18px,4vw,32px);border-top:1px solid var(--acta-linea);padding-top:14px}
+.mk-acta .mk-det>summary,.mk-acta__anexos>summary{color:var(--acta-tinta)}
+.mk-acta__anexos-lista{margin:0;padding-left:18px;font-size:.88rem;display:grid;gap:6px}
+.mk-acta__codigo{display:flex;align-items:center;gap:12px;margin:clamp(16px,3vw,26px) 0 0;color:var(--acta-tinta)}
+.mk-acta__codigo .mk-codigo{color:var(--acta-tinta)}
+.mk-acta__codigo-txt{font-size:.72rem;font-style:italic;color:var(--acta-tenue)}
+
+/* ============================================================
+   3 · Turno de embotellado — petróleo y amarillo de seguridad
+   ============================================================ */
+.mk-turno{
+  --turno-fondo:#0f2b33;--turno-tinta:#dcebee;--turno-tenue:#8fb3bc;
+  --turno-amarillo:#f2c200;--turno-tinta-amarilla:#14262b;
+  background:var(--turno-fondo);color:var(--turno-tinta);
+  font-family:"Segoe UI",system-ui,sans-serif;
+}
+.mk-turno__pagina{padding:clamp(18px,4vw,34px)}
+.mk-turno__head{border-bottom:2px solid var(--turno-amarillo);padding-bottom:14px}
+.mk-turno__empresa{margin:0 0 6px;font-size:.74rem;letter-spacing:.16em;text-transform:uppercase;color:var(--turno-tenue);font-weight:600}
+.mk-turno__producto{
+  margin:0;font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;
+  font-size:clamp(2rem,5.5vw,3.4rem);font-weight:700;text-transform:uppercase;letter-spacing:.02em;
+  color:var(--turno-amarillo);line-height:1;
+}
+.mk-turno__turno{margin:8px 0 0;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--turno-tenue)}
+.mk-turno__ticket{
+  position:relative;margin-top:22px;
+  background:var(--turno-amarillo);color:var(--turno-tinta-amarilla);
+  border-radius:5px;
+}
+.mk-turno__perf{
+  position:absolute;top:-5px;left:0;right:0;height:17px;
+  color:var(--turno-fondo);pointer-events:none;
+}
+.mk-turno__perf svg{display:block;width:100%;height:100%}
+.mk-turno__perf path{fill:currentColor}
+.mk-turno__ticket-cuerpo{position:relative;padding:16px 18px 14px}
+.mk-turno__stencil{
+  position:absolute;right:12px;top:14px;bottom:14px;margin:0;
+  writing-mode:vertical-rl;font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;
+  font-weight:700;font-size:1.05rem;letter-spacing:.22em;text-transform:uppercase;
+  color:rgba(20,38,43,.5);white-space:nowrap;
+}
+.mk-turno__cinta-fig{margin:0 0 8px;color:var(--turno-tinta-amarilla)}
+.mk-turno__cinta .mk-turno__banda{fill:var(--turno-tinta-amarilla)}
+.mk-turno__cinta .mk-turno__rodillo{fill:none;stroke:var(--turno-tinta-amarilla);stroke-width:2}
+.mk-turno__cinta .mk-turno__botella rect{fill:none;stroke:var(--turno-tinta-amarilla);stroke-width:2}
+.mk-turno__cinta .mk-turno__botella-linea{stroke:var(--turno-tinta-amarilla);stroke-width:1}
+.mk-turno__cinta .mk-turno__flecha{stroke:var(--turno-tinta-amarilla);stroke-width:2;fill:none}
+.mk-turno__cinta marker path{fill:var(--turno-tinta-amarilla)}
+.mk-turno__cinta .mk-turno__rail{stroke:var(--turno-tinta-amarilla);stroke-width:1.4;stroke-dasharray:6 4}
+.mk-turno__ops{margin:6px 0 0;padding-right:110px;display:grid;gap:0}
+.mk-turno__op{
+  display:flex;justify-content:space-between;gap:14px;
+  padding:7px 0;border-bottom:2px dashed rgba(20,38,43,.4);
+  font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-size:.92rem;letter-spacing:.05em;text-transform:uppercase;
+}
+.mk-turno__op:last-child{border-bottom:0}
+.mk-turno__op dt{font-weight:600}
+.mk-turno__op dd{margin:0;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.mk-turno__nota-ticket{margin:10px 0 0;padding-right:110px;font-size:.74rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+.mk-turno__etiqueta{
+  margin-top:24px;padding:16px 18px 12px;
+  background:#12333d;border:2px solid var(--turno-amarillo);color:var(--turno-tinta);
+}
+.mk-turno .mk-etq__titulo{color:var(--turno-amarillo)}
+.mk-turno .mk-etq__fila{border-bottom-color:rgba(220,235,238,.25)}
+.mk-turno .mk-etq__fila dd{color:var(--turno-amarillo)}
+.mk-turno .mk-etq__nota{color:#c2d8dd}
+.mk-turno .mk-det>summary{color:var(--turno-amarillo)}
+.mk-turno .mk-prueba__chip{background:var(--turno-amarillo);color:var(--turno-tinta-amarilla)}
+.mk-turno__phead{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;padding-bottom:16px;border-bottom:2px solid var(--turno-amarillo)}
+.mk-turno__chip{
+  display:inline-block;padding:7px 14px;background:var(--turno-amarillo);color:var(--turno-tinta-amarilla);
+  font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-weight:700;font-size:.8rem;
+  letter-spacing:.12em;text-transform:uppercase;border-radius:3px;
+}
+.mk-turno__etapa-grande{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;padding:clamp(16px,3vw,26px) clamp(18px,4vw,32px) 4px}
+.mk-turno__etapa-rot{font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:var(--turno-tenue);font-weight:700}
+.mk-turno__etapa-nombre{
+  font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-size:clamp(2.4rem,7vw,4.2rem);
+  font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--turno-amarillo);line-height:.9;
+}
+.mk-turno__etapa-sub{font-size:.85rem;color:var(--turno-tenue);letter-spacing:.05em;text-transform:uppercase}
+.mk-turno__pasos{list-style:none;margin:14px 0 0;padding:0 clamp(18px,4vw,32px);display:flex;gap:10px;flex-wrap:wrap}
+.mk-turno__paso{
+  flex:1;min-width:64px;display:flex;align-items:center;gap:9px;
+  border:1.5px solid var(--turno-tenue);border-radius:4px;padding:8px 10px;
+  font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-size:.85rem;
+}
+.mk-turno__paso>span:first-child{width:12px;height:12px;border:1.5px solid currentColor;border-radius:2px;flex:none}
+.mk-turno__paso b{font-variant-numeric:tabular-nums}
+.mk-turno__paso.hecho{border-color:var(--turno-amarillo);color:var(--turno-amarillo)}
+.mk-turno__paso.hecho>span:first-child{background:var(--turno-amarillo)}
+.mk-turno__paso.actual{border-color:var(--turno-amarillo);color:#fff;background:rgba(242,194,0,.12)}
+.mk-turno__paso.actual>span:first-child{background:var(--turno-amarillo);box-shadow:0 0 0 3px rgba(242,194,0,.25)}
+.mk-turno__paso.pendiente{border-style:dashed;color:var(--turno-tenue)}
+.mk-turno__cola-sec{padding:clamp(14px,3vw,24px) clamp(18px,4vw,32px) 6px}
+.mk-turno__cola-titulo{margin:0 0 10px;font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-size:.95rem;letter-spacing:.12em;text-transform:uppercase;color:var(--turno-amarillo)}
+.mk-turno__cola{list-style:none;margin:0;padding:0}
+.mk-turno__tarea{
+  display:grid;grid-template-columns:44px 1fr auto;gap:12px;align-items:center;
+  padding:11px 6px;border-top:2px dashed rgba(143,179,188,.4);
+}
+.mk-turno__tarea:last-child{border-bottom:2px dashed rgba(143,179,188,.4)}
+.mk-turno__prio{
+  width:34px;height:34px;display:grid;place-items:center;
+  background:var(--turno-amarillo);color:var(--turno-tinta-amarilla);
+  font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-weight:700;font-size:.9rem;border-radius:3px;
+}
+.mk-turno__tarea-cuerpo{display:flex;flex-direction:column;min-width:0}
+.mk-turno__tarea-cuerpo strong{font-weight:600}
+.mk-turno__tarea-cuerpo small{color:var(--turno-tenue);font-size:.78rem;letter-spacing:.04em;text-transform:uppercase}
+.mk-turno__estado{
+  font-family:Bahnschrift,"Arial Narrow","Segoe UI",sans-serif;font-size:.72rem;font-weight:700;
+  letter-spacing:.1em;padding:4px 10px;border:1.5px solid var(--turno-tenue);border-radius:3px;color:var(--turno-tenue);white-space:nowrap;
+}
+.mk-turno__estado--pendiente{border-color:var(--turno-amarillo);color:var(--turno-amarillo)}
+.mk-turno__bitacora{margin:0 clamp(18px,4vw,32px) clamp(18px,4vw,32px);border-top:1px solid rgba(143,179,188,.4);padding-top:14px}
+.mk-turno .mk-det>summary,.mk-turno__bitacora>summary{color:var(--turno-amarillo)}
+.mk-turno .mk-hist time{color:var(--turno-amarillo)}
+.mk-turno__codigo{display:flex;align-items:center;gap:12px;margin:clamp(14px,3vw,22px) 0 0;color:var(--turno-amarillo)}
+.mk-turno__codigo .mk-codigo{color:var(--turno-amarillo)}
+.mk-turno__codigo-txt{font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--turno-tenue)}
+
+/* ============================================================
+   4 · Herbario de cepas — lámina botánica en berenjena y salvia
+   ============================================================ */
+.mk-herbario{
+  --herb-papel:#f2e3d8;--herb-tinta:#3f2438;--herb-salvia:#46573a;
+  --herb-tenue:#6d4f61;--herb-linea:rgba(63,36,56,.3);
+  background:var(--herb-papel);color:var(--herb-tinta);
+  font-family:Georgia,"Times New Roman",serif;
+}
+.mk-herbario__pliego{max-width:880px;margin:0 auto;padding:clamp(20px,5vw,44px)}
+.mk-herbario__mast{text-align:center}
+.mk-herbario__doc{margin:0 0 8px;font-size:.74rem;letter-spacing:.18em;text-transform:uppercase;color:var(--herb-salvia);font-weight:700}
+.mk-herbario__producto{margin:0;font-size:clamp(1.9rem,4.6vw,2.9rem);font-weight:400;font-style:italic;line-height:1.1}
+.mk-herbario__sub{margin:8px 0 0;font-style:italic;color:var(--herb-tenue);font-size:1rem}
+.mk-herbario__lamina{position:relative;margin:26px auto 0;max-width:380px}
+.mk-herbario__cinta{
+  position:absolute;width:74px;height:24px;background:rgba(222,186,160,.5);
+  border-left:1px dashed rgba(63,36,56,.15);border-right:1px dashed rgba(63,36,56,.15);
+}
+.mk-herbario__cinta--tl{top:-10px;left:-14px;transform:rotate(-38deg)}
+.mk-herbario__cinta--br{bottom:26px;right:-14px;transform:rotate(-38deg)}
+.mk-herbario__lamina-svg{filter:drop-shadow(0 8px 14px rgba(63,36,56,.16))}
+.mk-herbario__trama line{stroke:var(--herb-salvia);stroke-width:.7;opacity:.34}
+.mk-herbario__trama--cruz line{stroke:var(--herb-salvia);stroke-width:.6;opacity:.16}
+.mk-herbario__nervio{fill:none;stroke:var(--herb-tinta);stroke-width:.9;opacity:.75}
+.mk-herbario__nervio--grueso{stroke-width:1.8;opacity:.9}
+.mk-herbario__borde{fill:none;stroke:var(--herb-tinta);stroke-width:2;stroke-linejoin:round}
+.mk-herbario__tallo,.mk-herbario__zarcillo{fill:none;stroke:var(--herb-tinta);stroke-width:1.6;stroke-linecap:round}
+.mk-herbario__uva{fill:none;stroke:var(--herb-tinta);stroke-width:1.3}
+.mk-herbario__rotulos .mk-herbario__líder{stroke:var(--herb-salvia);stroke-width:.8;stroke-dasharray:2 3}
+.mk-herbario__lbl{font-family:Georgia,serif;font-style:italic;font-size:12px;fill:var(--herb-salvia)}
+.mk-herbario__lám{font-family:ui-monospace,Consolas,monospace;font-size:10px;letter-spacing:2px;fill:var(--herb-tenue)}
+.mk-herbario__lamina figcaption{
+  margin-top:14px;text-align:center;font-style:italic;color:var(--herb-tenue);font-size:.95rem;
+}
+.mk-herbario__etiqueta{
+  display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap;
+  max-width:520px;margin:22px auto 0;padding:14px 18px;
+  background:#faf0e6;border:1px solid var(--herb-linea);border-radius:4px;
+  box-shadow:0 4px 12px rgba(63,36,56,.12);
+}
+.mk-herbario__etiqueta dl{margin:0;display:grid;grid-template-columns:1fr 1fr;gap:2px 20px;font-size:.82rem}
+.mk-herbario__etiqueta dl>div{display:flex;justify-content:space-between;gap:8px}
+.mk-herbario__etiqueta dt{font-style:italic;color:var(--herb-tenue)}
+.mk-herbario__etiqueta dd{margin:0;font-weight:700;text-align:right}
+.mk-herbario__etiqueta .mk-codigo{width:52px;height:52px;color:var(--herb-tinta)}
+.mk-herbario__etq{
+  max-width:640px;margin:26px auto 0;padding:16px 20px 12px;
+  background:#e7d2c2;border:1px solid var(--herb-linea);border-radius:3px;
+}
+.mk-herbario .mk-etq__titulo{color:var(--herb-tinta)}
+.mk-herbario .mk-etq__fila{border-bottom-color:rgba(63,36,56,.25)}
+.mk-herbario .mk-det>summary{color:var(--herb-salvia)}
+.mk-herbario__prueba-extra{margin-top:16px}
+.mk-herbario .mk-prueba__chip{background:var(--herb-tinta);color:var(--herb-papel)}
+.mk-herbario .mk-prueba__estado{color:var(--herb-tenue)}
+.mk-herbario .mk-det>summary{color:var(--herb-salvia)}
+/* panel: dos páginas de catálogo */
+.mk-herbario__libro{
+  max-width:960px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;
+  background:#efe0d0;border:1px solid rgba(63,36,56,.4);
+  box-shadow:0 20px 50px rgba(0,0,0,.3);
+}
+.mk-herbario__pagina{padding:clamp(18px,3.5vw,32px);position:relative}
+.mk-herbario__pagina--accesos{
+  border-left:1px solid rgba(63,36,56,.35);
+  background:linear-gradient(to right,rgba(63,36,56,.07),transparent 34px),#f4e7da;
+}
+.mk-herbario__pagina h2{margin:0 0 4px;font-size:1.35rem;font-weight:400;font-style:italic}
+.mk-herbario__pagina--ficha h2{font-style:normal;font-size:.95rem;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
+.mk-herbario__catalogo{margin:16px 0 0;display:grid;gap:0}
+.mk-herbario__catalogo>div{display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-bottom:1px dotted var(--herb-linea);font-size:.9rem}
+.mk-herbario__catalogo dt{font-style:italic;color:var(--herb-tenue)}
+.mk-herbario__catalogo dd{margin:0;font-weight:600;text-align:right}
+.mk-herbario__pie-pag{margin:18px 0 0;font-size:.8rem;font-style:italic;color:var(--herb-tenue)}
+.mk-herbario__accesos{list-style:none;margin:14px 0 0;padding:0;display:grid}
+.mk-herbario__acceso{
+  display:grid;grid-template-columns:96px 1fr 12px;gap:10px;align-items:center;
+  padding:10px 0;border-bottom:1px dotted var(--herb-linea);font-size:.86rem;
+}
+.mk-herbario__acceso-n{font-family:ui-monospace,Consolas,monospace;font-size:.68rem;letter-spacing:.04em;color:var(--herb-tenue)}
+.mk-herbario__acceso-cuerpo{display:flex;flex-direction:column;min-width:0}
+.mk-herbario__acceso-cuerpo strong{font-weight:600}
+.mk-herbario__acceso-cuerpo small{font-style:italic;color:var(--herb-tenue);font-size:.76rem}
+.mk-herbario__acceso-marca{width:11px;height:11px;border-radius:50%;border:1.6px solid var(--herb-tenue);justify-self:end}
+.mk-herbario__acceso.hecho .mk-herbario__acceso-marca{background:var(--herb-salvia);border-color:var(--herb-salvia)}
+.mk-herbario__acceso.actual .mk-herbario__acceso-marca{background:var(--herb-tinta);border-color:var(--herb-tinta);box-shadow:0 0 0 3px rgba(63,36,56,.15)}
+.mk-herbario__acceso.pendiente .mk-herbario__acceso-marca{border-style:dashed}
+.mk-herbario__sub2{margin:22px 0 4px;font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--herb-salvia);font-weight:700}
+.mk-herbario__notas{margin-top:10px;border-top:1px dotted var(--herb-linea);padding-top:12px}
+.mk-herbario .mk-det>summary,.mk-herbario__notas>summary{color:var(--herb-salvia)}
+.mk-herbario .mk-sig li{padding:7px 0;border-bottom:1px dotted var(--herb-linea)}
+.mk-herbario .mk-hist time{color:var(--herb-salvia)}
+
+/* ============================================================
+   5 · Espectro de lote — cobalto, hielo y lima eléctrica
+   ============================================================ */
+.mk-espectro{
+  --esp-hielo:#e9f3fb;--esp-tinta:#1c2f66;--esp-cobalto:#1d49c9;
+  --esp-lima:#c8f04a;--esp-tenue:#46557f;--esp-linea:rgba(28,47,102,.2);
+  background:var(--esp-hielo);color:var(--esp-tinta);
+  font-family:"Segoe UI",system-ui,sans-serif;
+}
+.mk-espectro__papel{padding:clamp(18px,4vw,34px)}
+.mk-espectro__head{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;flex-wrap:wrap}
+.mk-espectro__doc{margin:0 0 4px;font-size:.74rem;letter-spacing:.16em;text-transform:uppercase;color:var(--esp-cobalto);font-weight:700}
+.mk-espectro__producto{margin:0;font-size:clamp(1.6rem,4vw,2.4rem);font-weight:800;letter-spacing:-.01em;line-height:1.05}
+.mk-espectro__sub{margin:6px 0 0;font-size:.9rem;color:var(--esp-tenue)}
+.mk-espectro__readout{display:flex;gap:10px;flex-wrap:wrap;margin:0}
+.mk-espectro__stat{
+  background:var(--esp-tinta);color:#eaf2ff;border-radius:7px;padding:7px 13px;min-width:96px;
+}
+.mk-espectro__stat dt{font-size:.64rem;letter-spacing:.12em;text-transform:uppercase;color:#9db1e8;margin:0 0 2px}
+.mk-espectro__stat dd{margin:0;font-family:ui-monospace,Consolas,monospace;font-size:.86rem;font-weight:700}
+.mk-espectro__fig{margin:22px 0 0;background:#f6fbff;border:1px solid var(--esp-linea);border-radius:10px;padding:14px}
+.mk-espectro__fig figcaption{margin-top:10px;font-size:.78rem;color:var(--esp-tenue);line-height:1.45}
+.mk-espectro__rejilla{stroke:rgba(28,47,102,.14);stroke-width:1}
+.mk-espectro__tick{font-size:10px;fill:var(--esp-tenue);font-family:ui-monospace,Consolas,monospace}
+.mk-espectro__eje-y{font-size:9px;letter-spacing:2px;fill:var(--esp-tenue);font-family:ui-monospace,Consolas,monospace}
+.mk-espectro__linea{stroke:var(--esp-cobalto);stroke-width:1.1;opacity:.4}
+.mk-espectro__linea--pendiente{stroke-dasharray:5 5;opacity:.45}
+.mk-espectro__paso{fill:none;stroke:var(--esp-cobalto);stroke-width:2.4;stroke-linejoin:round}
+.mk-espectro__marca{fill:var(--esp-lima);stroke:var(--esp-tinta);stroke-width:1.4}
+.mk-espectro__marca--pendiente{fill:#f6fbff;stroke:var(--esp-tenue);stroke-dasharray:3 2}
+.mk-espectro__eje{stroke:var(--esp-tinta);stroke-width:2}
+.mk-espectro__tick-x{stroke:var(--esp-tinta);stroke-width:1.4}
+.mk-espectro__nombre{font-size:10.5px;font-weight:700;letter-spacing:.06em;fill:var(--esp-tinta);font-family:ui-monospace,Consolas,monospace}
+.mk-espectro__eje-x{font-size:9.5px;letter-spacing:2.5px;fill:var(--esp-tenue);font-family:ui-monospace,Consolas,monospace}
+.mk-espectro__etq{
+  margin-top:24px;padding:16px 18px 12px;
+  background:#dcebf8;border:1px solid var(--esp-linea);border-radius:10px;
+}
+.mk-espectro .mk-etq__titulo{color:var(--esp-cobalto)}
+.mk-espectro .mk-etq__fila{border-bottom-color:rgba(28,47,102,.22)}
+.mk-espectro .mk-etq__fila dd{color:var(--esp-cobalto)}
+.mk-espectro .mk-det>summary{color:var(--esp-cobalto)}
+.mk-espectro .mk-etq__nota{color:var(--esp-tenue)}
+.mk-espectro .mk-prueba__chip{background:var(--esp-lima);color:#16294d}
+.mk-espectro .mk-prueba__estado{color:var(--esp-tenue)}
+.mk-espectro__codigo{display:flex;align-items:center;gap:12px;margin:18px 0 0;color:var(--esp-cobalto)}
+.mk-espectro__codigo .mk-codigo{color:var(--esp-cobalto)}
+.mk-espectro__codigo-txt{font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--esp-tenue)}
+/* panel: canales de evidencia */
+.mk-espectro__phead{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;padding:clamp(18px,4vw,32px);border-bottom:1px solid var(--esp-linea)}
+.mk-espectro__canales{list-style:none;margin:0;padding:0 clamp(18px,4vw,32px)}
+.mk-espectro__canal{
+  display:grid;grid-template-columns:14px 64px 1fr 110px 150px 130px;gap:14px;align-items:center;
+  padding:13px 10px;border-bottom:1px solid var(--esp-linea);font-size:.9rem;
+}
+.mk-espectro__led{width:12px;height:12px;border-radius:50%;background:var(--esp-cobalto);box-shadow:0 0 0 3px rgba(29,73,201,.15)}
+.mk-espectro__canal-n{font-family:ui-monospace,Consolas,monospace;font-size:.78rem;color:var(--esp-tenue)}
+.mk-espectro__canal-cuerpo{display:flex;flex-direction:column;min-width:0}
+.mk-espectro__canal-cuerpo strong{font-weight:700}
+.mk-espectro__canal-cuerpo small{color:var(--esp-tenue);font-size:.78rem}
+.mk-espectro__canal-fecha,.mk-espectro__canal-quien{font-family:ui-monospace,Consolas,monospace;font-size:.76rem;color:var(--esp-tenue)}
+.mk-espectro__canal-estado{font-family:ui-monospace,Consolas,monospace;font-size:.68rem;font-weight:700;letter-spacing:.08em;color:var(--esp-cobalto);text-align:right}
+.mk-espectro__canal.hecho .mk-espectro__led{background:var(--esp-lima);box-shadow:0 0 0 3px rgba(200,240,74,.3)}
+.mk-espectro__canal.actual{background:rgba(29,73,201,.07)}
+.mk-espectro__canal.actual .mk-espectro__led{background:var(--esp-lima);box-shadow:0 0 0 4px rgba(200,240,74,.4)}
+.mk-espectro__canal.siguiente{border-bottom-style:dashed}
+.mk-espectro__canal.siguiente .mk-espectro__led{background:transparent;border:2px dashed var(--esp-tenue)}
+.mk-espectro__canal.siguiente .mk-espectro__canal-estado{color:var(--esp-tenue)}
+.mk-espectro__quien{padding:14px clamp(18px,4vw,32px) 4px}
+.mk-espectro__sub2{margin:0 0 8px;font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--esp-cobalto);font-weight:700}
+.mk-espectro .mk-sig li{padding:8px 0;border-bottom:1px dotted var(--esp-linea)}
+.mk-espectro .mk-det>summary,.mk-espectro__volcado>summary{color:var(--esp-cobalto)}
+.mk-espectro__volcado{margin:0 clamp(18px,4vw,32px) clamp(18px,4vw,32px);border-top:1px solid var(--esp-linea);padding-top:14px}
+.mk-espectro .mk-hist time{color:var(--esp-cobalto)}
+.mk-espectro .mk-ev__datos dt{color:var(--esp-tenue)}
+
+/* ============================================================
+   Reflow estrecho (375px+) — cada mundo recompone su jerarquía
+   ============================================================ */
+@media (max-width:900px){
+  .mk-herbario__libro{grid-template-columns:1fr}
+  .mk-herbario__pagina--accesos{border-left:0;border-top:1px solid rgba(63,36,56,.35);background:linear-gradient(to bottom,rgba(63,36,56,.07),transparent 30px),#f4e7da}
+}
+@media (max-width:860px){
+  .mk-surco__cuerpo{grid-template-columns:1fr}
+  .mk-surco__datos{border-left:0;border-top:1px solid var(--surco-linea);padding:18px 0 0}
+  .mk-surco__split{grid-template-columns:1fr}
+  .mk-surco__indice{margin-top:8px}
+}
+@media (max-width:720px){
+  .mk-acta__cuerpo{padding-left:48px}
+  .mk-acta__cuerpo::before{left:36px}
+  .mk-acta__partida{grid-template-columns:30px 1fr;gap:8px;font-size:.88rem}
+  .mk-acta__valor{text-align:left;grid-column:2}
+  .mk-espectro__canal{grid-template-columns:12px 54px 1fr;gap:8px 10px;padding:12px 6px}
+  .mk-espectro__canal-fecha,.mk-espectro__canal-quien{grid-column:3;font-size:.72rem}
+  .mk-espectro__canal-estado{grid-column:3;text-align:left}
+  .mk-turno__ops{padding-right:0}
+  .mk-turno__nota-ticket{padding-right:0}
+  .mk-turno__stencil{position:static;writing-mode:horizontal-tb;font-size:.85rem;letter-spacing:.3em;opacity:.55;margin-bottom:8px}
+  .mk-turno__tarea{grid-template-columns:38px 1fr;gap:10px}
+  .mk-turno__estado{grid-column:2;justify-self:start}
+  .mk-herbario__etiqueta dl{grid-template-columns:1fr}
+  .mk-surco__mast-dr{grid-template-columns:1fr auto}
+}
+@media (max-width:560px){
+  .mesa{padding:22px 14px 4px}
+  #lienzo{padding:0 12px 24px}
+  .mesa__controles{gap:10px}
+  .mesa__boton{font-size:.82rem;padding:8px 11px}
+  .mk-surco__papel,.mk-espectro__papel,.mk-turno__pagina{padding:16px 14px}
+  .mk-acta__papel{padding:18px 14px}
+  .mk-herbario__pliego{padding:18px 14px}
+  .mk-surco__producto,.mk-acta__producto,.mk-turno__producto,.mk-espectro__producto{font-size:1.7rem}
+  .mk-turno__producto{font-size:2rem}
+  .mk-acta__sello{width:96px;bottom:auto;top:230px;right:8px;opacity:.4}
+  .mk-espectro__canal{font-size:.82rem}
+  .mk-hist li{grid-template-columns:86px 1fr}
+  .mk-ev__datos{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition:none!important;animation:none!important}
+}

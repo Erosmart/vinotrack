@@ -2,8 +2,7 @@ import {
   Address, BASE_FEE, Contract, FeeBumpTransaction, Networks, StrKey,
   TransactionBuilder, rpc, scValToNative, xdr,
 } from "@stellar/stellar-sdk";
-import { createHash } from "node:crypto";
-import { payloadHash } from "./hash.js";
+import { batchIdHash, payloadHash } from "./hash.js";
 
 const hex32 = /^[0-9a-f]{64}$/;
 const mismatch = (field: string): never => {
@@ -29,39 +28,52 @@ export function expectedBatch(sheet: unknown, contract: string, winery: string, 
   const dataHash = payloadHash(record.payload);
   if (record.dataHash !== dataHash) mismatch("huella del snapshot local");
   return {
-    batchId: createHash("sha256").update(lot, "utf8").digest("hex"),
+    batchId: batchIdHash(lot),
     dataHash, merkleRoot, contract, winery,
   };
 }
 
 function bytes32(v: xdr.ScVal | undefined, hex: string): boolean {
-  return v?.switch().name === "scvBytes" && Buffer.from(v.bytes()).equals(Buffer.from(hex, "hex"));
+  if ((v as { type?: string } | undefined)?.type !== "scvBytes") return false;
+  const native = scValToNative(v as xdr.ScVal);
+  return native instanceof Uint8Array && Buffer.from(native).equals(Buffer.from(hex, "hex"));
 }
 
 // A successful unrelated transaction, including a fee-bump with the wrong
 // inner invocation, is not evidence for this snapshot.
 export function checkInvocation(envelope: xdr.TransactionEnvelope, txHash: string, e: ExpectedBatch) {
   const outer = TransactionBuilder.fromXDR(envelope, Networks.TESTNET);
-  if (outer.hash().toString("hex") !== txHash) mismatch("hash del sobre Testnet");
+  if (Buffer.from(outer.hash()).toString("hex") !== txHash) mismatch("hash del sobre Testnet");
   const tx = outer instanceof FeeBumpTransaction ? outer.innerTransaction : outer;
   const [op] = tx.operations;
-  if (tx.operations.length !== 1 || op.type !== "invokeHostFunction" ||
-      op.func.switch().name !== "hostFunctionTypeInvokeContract") {
+  if (tx.operations.length !== 1 || op.type !== "invokeHostFunction") {
     throw new Error("La transacción no es una invocación directa del contrato.");
   }
-  const fn = op.func.invokeContract();
-  if (fn.functionName().toString() !== "register_batch" ||
-      Address.fromScAddress(fn.contractAddress()).toString() !== e.contract) mismatch("función o contrato");
-  const args = fn.args();
+  // sdk 17: las uniones XDR son clases variante — .type discrimina y el payload es propiedad
+  const func = op.func as unknown as {
+    type: string;
+    invokeContract: {
+      contractAddress: Parameters<typeof Address.fromScAddress>[0];
+      functionName: unknown;
+      args: xdr.ScVal[];
+    };
+  };
+  if (func.type !== "hostFunctionTypeInvokeContract") {
+    throw new Error("La transacción no es una invocación directa del contrato.");
+  }
+  const fn = func.invokeContract;
+  if (String(fn.functionName) !== "register_batch" ||
+      Address.fromScAddress(fn.contractAddress).toString() !== e.contract) mismatch("función o contrato");
+  const args = fn.args;
   if (args.length !== 4 || !bytes32(args[0], e.batchId) ||
       !bytes32(args[1], e.dataHash) || !bytes32(args[2], e.merkleRoot) ||
-      args[3].switch().name !== "scvAddress" || Address.fromScVal(args[3]).toString() !== e.winery) {
+      (args[3] as { type?: string }).type !== "scvAddress" || Address.fromScVal(args[3]).toString() !== e.winery) {
     mismatch("argumentos de register_batch");
   }
 }
 
 export function checkBatchRead(value: xdr.ScVal, expected: ExpectedBatch) {
-  if (value.switch().name !== "scvMap") throw new Error("Respuesta get_batch incompatible con la ABI.");
+  if ((value as unknown as { type?: string }).type !== "scvMap") throw new Error("Respuesta get_batch incompatible con la ABI.");
   const batch = scValToNative(value) as Record<string, unknown>;
   for (const [key, hex] of Object.entries({
     id: expected.batchId, data_hash: expected.dataHash, merkle_root: expected.merkleRoot,
@@ -70,11 +82,20 @@ export function checkBatchRead(value: xdr.ScVal, expected: ExpectedBatch) {
     if (!(bytes instanceof Uint8Array) || Buffer.from(bytes).toString("hex") !== hex) mismatch(key);
   }
   if (batch.winery !== expected.winery) mismatch("bodega del registro");
+  // BatchState es enum de variantes unitarias: el ABI lo serializa como u32
+  // (1=Anchored, 2=Exported, 3=Recalled). Compat: lecturas viejas podían
+  // venir como vec de símbolo — se aceptan ambas formas.
   const state = batch.state;
-  if (!Array.isArray(state) || state.length !== 1 || !["Anchored", "Exported"].includes(state[0])) {
+  const STATE_NAMES: Record<number, string> = { 1: "Anchored", 2: "Exported", 3: "Recalled" };
+  const name = typeof state === "number"
+    ? STATE_NAMES[state]
+    : Array.isArray(state) && state.length === 1
+      ? String(state[0])
+      : undefined;
+  if (!name || !["Anchored", "Exported"].includes(name)) {
     throw new Error("El estado actual no es Anchored ni Exported; el lote puede estar retirado.");
   }
-  return state[0] as "Anchored" | "Exported";
+  return name as "Anchored" | "Exported";
 }
 
 // Read-only handoff for G1. There is deliberately no signer or send method

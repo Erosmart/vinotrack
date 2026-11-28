@@ -118,3 +118,16 @@ export function payloadHash(value: unknown): string {
 export function fileHash(buf: Buffer | Uint8Array): string {
   return createHash("sha256").update(buf).digest("hex");
 }
+
+/**
+ * batchId on-chain de G1 para un lote: SHA-256 simple del id legible UTF-8
+ * (sin dominio Merkle). Es la derivación que fija docs/vector-lote-v1.json y
+ * la que verifica expectedBatch al leer register_batch en Testnet.
+ *
+ * NO usar codeHash/leafHash aquí: esos llevan el prefijo de dominio 0x00 del
+ * árbol de Merkle de unidades y producen un batchId distinto que jamás
+ * coincidiría con la evidencia registrada on-chain.
+ */
+export function batchIdHash(lotId: string): string {
+  return createHash("sha256").update(lotId, "utf8").digest("hex");
+}

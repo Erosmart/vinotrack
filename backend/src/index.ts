@@ -22,6 +22,18 @@ if (hostEnv && hostEnv !== "127.0.0.1" && hostEnv !== "localhost" && hostEnv !==
 }
 
 const app = await createApp();
+
+// limpieza periódica de sesiones expiradas (no-op fuera del modo app/demo)
+if (process.env.VINOTRACK_APP === "1" || process.env.HERBARIO_DEMO === "1") {
+  const { startSessionSweeper } = await import("./services/auth.js");
+  startSessionSweeper();
+}
+// worker de escrituras on-chain (no-op si falta contrato o admin secret)
+if (process.env.VINOTRACK_APP === "1") {
+  const { startChainWorker } = await import("./services/chain.js");
+  startChainWorker();
+}
+
 app.listen(port, host, () =>
   console.log(`vinotrack-backend listening on http://${host}:${port}`),
 );
