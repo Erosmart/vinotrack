@@ -1,0 +1,35 @@
+{
+  "purpose": "Fixture sintetica para interoperabilidad. No es una transaccion ni una etiqueta real.",
+  "payload": {
+    "v": 1,
+    "winery": "Finca del Viento",
+    "lot": "L-2026-0412",
+    "product": "Malbec",
+    "vintage": 2026,
+    "region": "Valle de Uco",
+    "formatMl": 750,
+    "bottledOn": "2026-11-15",
+    "bottles": 600,
+    "elabel": {
+      "lang": "es",
+      "ingredients": ["Uvas", "Conservante: dióxido de azufre"],
+      "allergens": ["Sulfitos"],
+      "per100ml": {
+        "energyKj": 330,
+        "energyKcal": 79,
+        "fatMg": 0,
+        "saturatesMg": 0,
+        "carbsMg": 2200,
+        "sugarsMg": 500,
+        "proteinMg": 100,
+        "saltMg": 10
+      }
+    }
+  },
+  "expected": {
+    "canonicalUtf8Bytes": 400,
+    "batchIdHex": "064a9d53743ee9e14d2624a7ad08275614869ea50d6b87afd5cffbb4a6069eaa",
+    "dataHashHex": "bcba3e6be83c4e53aa476f0d53185b4b2c2c4288217c53afab69065324b3e737",
+    "merkleRoot": null
+  }
+}

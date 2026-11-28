@@ -4,7 +4,12 @@ import { randomBytes, createHash } from "node:crypto";
 // Nacen `generated` y no funcionan hasta el cierre del lote.
 export function generateCodes(plannedQty: number, overagePct = 2): string[] {
   const n = Math.ceil(plannedQty * (1 + overagePct / 100));
-  return Array.from({ length: n }, () => randomBytes(12).toString("base64url"));
+  // prefijo alfabético: el código nunca empieza por '=', '+', '-' o '@'
+  // (anti CSV-injection aun sin sanitizar) y es legible en la etiqueta.
+  return Array.from(
+    { length: n },
+    () => `VT-${randomBytes(10).toString("base64url")}`,
+  );
 }
 
 export const codeHash = (code: string) =>
