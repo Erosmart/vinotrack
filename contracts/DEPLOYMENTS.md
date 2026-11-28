@@ -80,3 +80,32 @@ Lecturas verificadas:
   omitir el argumento representa `None`.
 - La cuenta deployer y la cuenta lab son exclusivamente de testnet. No deben
   reutilizarse para mainnet.
+
+## Testnet — instancia piloto de escritura automática (2026-11-28)
+
+| Campo | Valor |
+| --- | --- |
+| Red | Stellar Testnet (`Test SDF Network ; September 2015`) |
+| Contrato | `CAW7MWDZBSQG2FPVDWVENMLNYBI4RZHUPATOSCJ7OEFSENCTYC3YV6VT` |
+| WASM SHA-256 | `121f9d2ceba63e1eeafb50b945e51f6720d0cc26bd925ba13e4d5c385b4785f3` (mismo WASM auditado) |
+| WASM size | 21,945 bytes optimizado |
+| Admin piloto público | `GDDQMHU63YJNDBADHBIRP64EAY4RP6MSQ5LG4YNFE2FBTOMNQ3LKMWNU` |
+| Commit del contrato auditado | `578460bc0f68dc56afa03214bc9d16e89a88f33f` |
+| Uso | Instancia activa del pipeline de escritura automática del backend (`STELLAR_G1_CONTRACT_ID`) |
+
+Explorer del contrato:
+`https://lab.stellar.org/r/testnet/contract/CAW7MWDZBSQG2FPVDWVENMLNYBI4RZHUPATOSCJ7OEFSENCTYC3YV6VT`
+
+### Notas operativas (piloto)
+
+- Esta instancia utiliza el mismo WASM auditado que el contrato original del
+  smoke test (`CDPIMSMR2K2PH4NHEPWWRE5ARAC3G2T2T5KUDATFPV6NSX7GHISSH4IM`). Ese
+  contrato original permanece como referencia del smoke test documentado arriba,
+  pero el secret de su admin (`GB3LBUTH…`, guardado en Windows Secure Store) no
+  está disponible en la máquina/entorno de despliegue del servidor.
+- La clave secreta del admin piloto (`PILOT_ADMIN_SECRET`, correspondiente a
+  `GDDQMHU63YJNDBADHBIRP64EAY4RP6MSQ5LG4YNFE2FBTOMNQ3LKMWNU`) vive únicamente en
+  variables de entorno del servidor de despliegue y **nunca** se guarda en el
+  repositorio.
+- La cuenta admin piloto y esta instancia son exclusivamente de testnet. No
+  deben reutilizarse para mainnet.

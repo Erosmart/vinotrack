@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
 import { payloadHash } from "../services/hash.js";
+import { chainWriteStatus } from "../services/chain.js";
 
 // ===== Helpers compartidos de la API VINOTRACK_APP =====
 // Todo recurso privado se resuelve SIEMPRE a través de la bodega de la
@@ -313,7 +314,10 @@ export function snapshotHash(snapshot: Record<string, unknown>): string {
 // Proyección pública de un lote: solo lo publicado y nada interno.
 export function publicLot(lot: LotDb) {
   const snap = lot.snapshot_json ? (JSON.parse(lot.snapshot_json) as Record<string, unknown>) : null;
+  // estado del anclaje on-chain (null si el pipeline no corrió para este lote)
+  const chain = chainWriteStatus("register_batch", lot.id);
   return {
+    chain,
     id: lot.id,
     productId: lot.product_id,
     product: lot.product_name,

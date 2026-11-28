@@ -23,7 +23,7 @@ describe("comprobante de G1: XDR sintético, sin RPC ni firmas", () => {
         bytes(root), new Address(winery).toScVal())).setTimeout(60).build();
     const outer = TransactionBuilder.buildFeeBumpTransaction(winery, BASE_FEE, inner, Networks.TESTNET);
     for (const tx of [inner, outer]) {
-      const hash = tx.hash().toString("hex");
+      const hash = Buffer.from(tx.hash()).toString("hex");
       expect(() => checkInvocation(tx.toEnvelope(), hash, expected)).not.toThrow();
       expect(() => checkInvocation(tx.toEnvelope(), hash, {...expected, merkleRoot: "88".repeat(32)})).toThrow(/argumentos/);
       expect(() => checkInvocation(tx.toEnvelope(), hash, {...expected, contract: StrKey.encodeContract(Buffer.alloc(32, 9))})).toThrow(/contrato/);

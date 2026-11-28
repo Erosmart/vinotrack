@@ -11,6 +11,9 @@ import { txt,
   ownedWine,
   dateStr,
 } from "./helpers.js";
+import { batchIdHash } from "../services/hash.js";
+import { enqueueWrite, chainWritesEnabled, EVENT_KIND_CHAIN } from "../services/chain.js";
+import { ensureWineryIdentity, ensureActorIdentity } from "../services/provision.js";
 
 // ===== Documentos + eventos + invitaciones VINOTRACK_APP =====
 export const eventsRouter = Router();
@@ -313,6 +316,44 @@ const eventSchema = z
   })
   .strict();
 
+
+/* Encola la escritura add_event on-chain para un evento. Solo si:
+   - el pipeline está habilitado y el lote está publicado (el batch ya existe
+     on-chain o va camino — la cola FIFO por cuenta garantiza el orden),
+   - el kind tiene equivalente en el contrato (recall va por recall_batch).
+   Llamar SIEMPRE dentro de transacción SQLite. */
+function enqueueEventWrite(
+  lot: { id: string; published: number },
+  eventId: string,
+  kind: string,
+  eventHash: string,
+  wineryId: string,
+) {
+  if (!chainWritesEnabled() || lot.published !== 1) return;
+  const chainKind = EVENT_KIND_CHAIN[kind];
+  if (!chainKind) return;
+  const account = ensureWineryIdentity(wineryId);
+  enqueueWrite("add_event", eventId, {
+    batchId: batchIdHash(lot.id),
+    eventHash,
+    kind: chainKind,
+    docHash: null,
+    author: account,
+  });
+}
+
+// Al publicar un lote con eventos preexistentes, sus escrituras se encolan
+// detrás del register_batch (orden FIFO por cuenta lo garantiza).
+export function enqueueLotEventWrites(lotId: string, published: number, wineryId: string) {
+  if (!chainWritesEnabled() || published !== 1) return;
+  const rows = db
+    .prepare(`SELECT id, kind, event_hash FROM chain_event WHERE bottling_lot_id = ? ORDER BY created_at, id`)
+    .all(lotId) as { id: string; kind: string; event_hash: string }[];
+  for (const ev of rows) {
+    enqueueEventWrite({ id: lotId, published }, ev.id, ev.kind, ev.event_hash, wineryId);
+  }
+}
+
 eventsRouter.post("/events", (req, res, next) => {
   try {
     const parsed = eventSchema.safeParse(req.body);
@@ -330,10 +371,19 @@ eventsRouter.post("/events", (req, res, next) => {
       return res.status(409).json({ error: `límite de ${MAX_EVENTS_PER_LOT()} eventos por lote` });
     const id = `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const payload = { description, actorId: actorId ?? null, declaredBy: "bodega" };
-    db.prepare(
-      `INSERT INTO chain_event (id, bottling_lot_id, kind, payload_json, event_hash, actor_id, level)
-       VALUES (?, ?, ?, ?, ?, ?, 1)`,
-    ).run(id, lotId, kind, JSON.stringify(payload), payloadHash({ lotId, kind, ...payload }), actorId ?? null);
+    const eventHash = payloadHash({ lotId, kind, ...payload });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        `INSERT INTO chain_event (id, bottling_lot_id, kind, payload_json, event_hash, actor_id, level)
+         VALUES (?, ?, ?, ?, ?, ?, 1)`,
+      ).run(id, lotId, kind, JSON.stringify(payload), eventHash, actorId ?? null);
+      enqueueEventWrite(lot as { id: string; published: number }, id, kind, eventHash, res.locals.wineryId);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
     res.status(201).json({ id, lotId, kind, level: 1, state: "declared" });
   } catch (e) {
     next(e);
@@ -515,22 +565,62 @@ invitationsRouter.get("/invitations/:token", (req, res) => {
 
 invitationsRouter.post("/invitations/:token/acknowledge", (req, res) => {
   // julianday compara bien 'YYYY-MM-DD HH:MM:SS' y 'YYYY-MM-DDTHH:MM:SS'
-  const r = db
-    .prepare(
-      `UPDATE invitation SET acknowledged_at = datetime('now')
-       WHERE token_hash = ? AND acknowledged_at IS NULL AND revoked = 0
-         AND julianday(expires_at) > julianday('now')
-         AND event_id IN (SELECT id FROM chain_event WHERE revoked = 0)`,
-    )
-    .run(sha256hex(req.params.token));
-  if (r.changes === 0) {
-    const inv = invitationState(req.params.token);
-    if (!inv) return res.status(404).json({ error: "invitación no encontrada" });
-    if (inv.revoked === 1 || inv.event_revoked === 1) return res.status(410).json({ error: "invitación no disponible" });
-    const expired =
-      new Date(String(inv.expires_at).replace(" ", "T")).getTime() < Date.now();
-    if (expired) return res.status(410).json({ error: "invitación no disponible" });
-    return res.status(409).json({ error: "ya fue acusada" });
+  db.exec("BEGIN IMMEDIATE");
+  let attestQueued = false;
+  try {
+    const r = db
+      .prepare(
+        `UPDATE invitation SET acknowledged_at = datetime('now')
+         WHERE token_hash = ? AND acknowledged_at IS NULL AND revoked = 0
+           AND julianday(expires_at) > julianday('now')
+           AND event_id IN (SELECT id FROM chain_event WHERE revoked = 0)`,
+      )
+      .run(sha256hex(req.params.token));
+    if (r.changes === 0) {
+      db.exec("ROLLBACK");
+      const inv = invitationState(req.params.token);
+      if (!inv) return res.status(404).json({ error: "invitación no encontrada" });
+      if (inv.revoked === 1 || inv.event_revoked === 1) return res.status(410).json({ error: "invitación no disponible" });
+      const expired =
+        new Date(String(inv.expires_at).replace(" ", "T")).getTime() < Date.now();
+      if (expired) return res.status(410).json({ error: "invitación no disponible" });
+      return res.status(409).json({ error: "ya fue acusada" });
+    }
+    // atestación on-chain: el acuse del tercero invitado se ancla con la
+    // wallet custodiada del actor — evidencia pública verificable que sí
+    // sube el nivel de verificación del evento en el contrato.
+    if (chainWritesEnabled()) {
+      const inv = db
+        .prepare(
+          `SELECT i.actor_id, e.bottling_lot_id, e.event_hash, a.role
+           FROM invitation i
+           JOIN chain_event e ON e.id = i.event_id
+           JOIN actor a ON a.id = i.actor_id
+           WHERE i.token_hash = ?`,
+        )
+        .get(sha256hex(req.params.token)) as
+        | { actor_id: string; bottling_lot_id: string; event_hash: string; role: string }
+        | undefined;
+      if (inv) {
+        const actorAccount = ensureActorIdentity(inv.actor_id, inv.role);
+        enqueueWrite("attest", `${inv.bottling_lot_id}:${inv.event_hash}:${inv.actor_id}`, {
+          batchId: batchIdHash(inv.bottling_lot_id),
+          eventHash: inv.event_hash,
+          actor: actorAccount,
+        });
+        attestQueued = true;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
   }
-  res.json({ acknowledged: true, notice: "Acuse registrado localmente — no es firma ni certificación." });
+  res.json({
+    acknowledged: true,
+    attestOnChain: attestQueued,
+    notice: attestQueued
+      ? "Acuse registrado — la atestación se está anclando en Stellar testnet."
+      : "Acuse registrado localmente — no es firma ni certificación.",
+  });
 });

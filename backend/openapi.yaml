@@ -415,7 +415,9 @@ paths:
     get:
       summary: >-
         App: lotes propios con estado/unidades. Demo: lotes del operador
-        único (sin auth). Ambos: solo propios.
+        único (sin auth). Ambos: solo propios. Cada fila incluye el campo
+        chain {status,txHash,ledger,explorer} con el estado de la escritura
+        register_batch en Stellar Testnet (null si el pipeline no la encoló).
       responses:
         "200": { description: Lista de lotes }
         "401": { description: "App: sin sesión" }
@@ -442,7 +444,8 @@ paths:
     get:
       summary: >-
         Lote propio: snapshot, dataHash, merkleRoot, unidades por estado,
-        fuentes. Ajeno → 404. Demo: mismo shape sobre fixture.
+        fuentes. Incluye chain {status,txHash,ledger,explorer} del anclaje
+        on-chain (null si no aplica). Ajeno → 404. Demo: mismo shape sobre fixture.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -539,7 +542,11 @@ paths:
         "409": { description: Conflicto o estado inválido }
   /bottling-lots/{id}/publish:
     post:
-      summary: Publica la ficha local (idempotente; nunca anclaje) — solo cerrado
+      summary: >-
+        Publica la ficha (idempotente) — solo cerrado. Con el pipeline de
+        testnet configurado encola register_batch en la misma transacción
+        local: la escritura on-chain es asíncrona y la respuesta trae
+        chain.status 'pending' hasta que el worker la confirma en el ledger.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:

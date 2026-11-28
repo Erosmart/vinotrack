@@ -301,6 +301,40 @@ CREATE TABLE IF NOT EXISTS seq_counter (
   PRIMARY KEY (winery_id, kind, year)
 )`);
 
+// Wallets custodiadas por el servidor (piloto testnet). El secret se guarda
+// cifrado con AES-256-GCM bajo VINOTRACK_WALLET_KEY — ver services/wallet.ts.
+db.exec(`
+CREATE TABLE IF NOT EXISTS stellar_wallet (
+  owner_kind TEXT NOT NULL,        -- 'winery' | 'actor'
+  owner_id TEXT NOT NULL,
+  public_key TEXT NOT NULL UNIQUE,
+  secret_enc TEXT NOT NULL,        -- iv.tag.cipher en hex
+  funded INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (owner_kind, owner_id)
+);
+
+-- Cola persistente de escrituras on-chain. Sobrevive reinicios: si el
+-- proceso cae entre la operación de negocio y la confirmación, el worker
+-- reintenta al arrancar. Una fila confirmada jamás vuelve a pendiente.
+CREATE TABLE IF NOT EXISTS chain_write (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,              -- register_actor|register_batch|add_event|set_unit_state|attest
+  ref_id TEXT NOT NULL,            -- id de lote/evento o código de unidad (consulta de estado)
+  args_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',  -- pending|submitted|confirmed|failed
+  tx_hash TEXT,
+  ledger INTEGER,
+  error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_retry_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chain_write_due ON chain_write(status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_chain_write_ref ON chain_write(ref_id, kind, status);
+`);
+
 // ---- migraciones de datos: una sola ejecución, registradas en schema_meta ----
 
 db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);

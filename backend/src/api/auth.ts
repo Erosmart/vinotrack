@@ -24,6 +24,7 @@ import {
 } from "../services/auth.js";
 import { txt, badRequest, notFound } from "./helpers.js";
 import { resolveG1 } from "../services/g1.js";
+import { ensureWineryIdentity } from "../services/provision.js";
 
 // ===== Auth VINOTRACK_APP: alta de bodega+operador+sesión atómica =====
 export const authRouter = Router();
@@ -85,6 +86,10 @@ authRouter.post("/wineries", registerLimiter, async (req, res, next) => {
         `INSERT INTO session (token_hash, operator_id, winery_id, expires_at)
          VALUES (?, ?, ?, ?)`,
       ).run(sha256hex(token), opId, wineryId, expires);
+      // identidad on-chain en la MISMA transacción: la bodega nace con su
+      // wallet custodiada, su perfil apunta a ella y su alta en el contrato
+      // queda encolada — jamás una bodega sin cuenta ni encolado sin bodega.
+      ensureWineryIdentity(wineryId);
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");
@@ -93,8 +98,11 @@ authRouter.post("/wineries", registerLimiter, async (req, res, next) => {
       throw e;
     }
     setSessionCookie(res, token);
+    const account = db
+      .prepare(`SELECT stellar_account FROM winery WHERE id = ?`)
+      .get(wineryId) as { stellar_account: string | null };
     res.status(201).json({
-      winery: { id: wineryId, name },
+      winery: { id: wineryId, name, stellarAccount: account.stellar_account },
       operator: { id: opId, email: norm, role: "admin" },
     });
   } catch (e) {
@@ -142,14 +150,18 @@ authRouter.get("/session", (req, res) => {
   const w = db
     .prepare(`SELECT legal_name FROM winery WHERE id = ?`)
     .get(s.wineryId) as { legal_name: string } | undefined;
-  // cuenta pública Stellar efectiva para G1 (perfil u override piloto —
-  // nunca credenciales ni claves privadas)
+  // identidad on-chain efectiva: la wallet custodiada es la que firma las
+  // escrituras automáticas; si no existe (bodega anterior al pipeline), se
+  // cae a la cuenta configurada para G1. Nunca credenciales ni secretos.
+  const custodial = db
+    .prepare(`SELECT public_key FROM stellar_wallet WHERE owner_kind = 'winery' AND owner_id = ?`)
+    .get(s.wineryId) as { public_key: string } | undefined;
   const g1 = resolveG1(s.wineryId);
   res.json({
     winery: {
       id: s.wineryId,
       name: w?.legal_name ?? "",
-      stellarPublicKey: g1?.wineryPublicKey ?? null,
+      stellarPublicKey: custodial?.public_key ?? g1?.wineryPublicKey ?? null,
     },
     operator: { id: s.operatorId, email: s.email, role: s.role },
   });

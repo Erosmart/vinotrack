@@ -11,7 +11,8 @@ src/
 ├── app.ts            # createApp() async: modos demo/app/sin-DB + WEB_DIST
 ├── db.ts             # schema SQLite (spec §1) + demo_publication + tablas
 │                      # VINOTRACK_APP (operator, session, actor_owner,
-│                      # invitation, doc_blob, event_revocation)
+│                      # invitation, doc_blob, event_revocation,
+│                      # stellar_wallet, chain_write)
 ├── routes/           # herbario.ts: API demo /api/* (G2 local, sin auth)
 ├── api/              # VINOTRACK_APP: auth.ts, catalog.ts, lots.ts,
 │                      # units.ts (/v/:code público), events.ts (docs,
@@ -20,7 +21,10 @@ src/
 ├── demo/             # fixture.ts, seed.ts, herbario.test.ts (vitest)
 └── services/         # auth (scrypt+sesiones+rate limit), merkle
                       # (golden vector docs/vector-merkle-v1.json),
-                      # codes, hash, elabel, qr, stellar, testnet-receipt
+                      # codes, hash, elabel, qr, stellar, testnet-receipt,
+                      # wallet (custodia AES-256-GCM + friendbot),
+                      # provision (identidad bodega/actor),
+                      # chain (cola persistente + worker Soroban RPC)
 ```
 
 ## Demo Herbario (G2 local)
@@ -65,7 +69,8 @@ la suite E2E completa.
 Segunda superficie, multi-tenant, en el mismo proceso:
 
 - `db.ts` crea las tablas app (operator/session/actor_owner/invitation/
-  doc_blob/event_revocation/seq_counter/schema_meta) + columnas aditivas
+  doc_blob/event_revocation/seq_counter/schema_meta/stellar_wallet/
+  chain_write) + columnas aditivas
   (`actor.stellar_account`, `product.cultivar`, `bottling_lot.merkle_root/…`,
   `unit.scan_count/serial/…`, `operator.role`, `wine_lot.volume_liters`).
   Migraciones de datos legacy registradas en `schema_meta` — corren UNA vez:
@@ -120,14 +125,17 @@ Segunda superficie, multi-tenant, en el mismo proceso:
 - `api/events.ts`: PDFs privados ≤2 MiB (magic `%PDF-`, BLOB + `fileHash`,
   descarga solo dueño), eventos nivel 1 con revocación append-only,
   invitaciones de un solo uso (token → hash en DB, portal de mínima
-  divulgación, acuse atómico — no firma) revocables individualmente,
+  divulgación, acuse atómico que además encola `attest` on-chain cuando
+  el pipeline de escritura está activo) revocables individualmente,
   invalidación de documentos/análisis con motivo sin borrar evidencia.
   Las fechas `issuedAt` validan calendario real YYYY-MM-DD.
 - Validación zod: los arrays acotados (`arr()` en helpers) chequean el
   largo ANTES de validar elementos — defensa CVE-2023-54404, un array
   gigante dentro del límite de body no puede agotar memoria acumulando
   issues por elemento.
-- `POST /bottling-lots/:id/anchor` → siempre `503 REGISTRY_UNAVAILABLE`;
+- `POST /bottling-lots/:id/anchor` sigue respondiendo `503 REGISTRY_UNAVAILABLE`
+  (el anclaje automático corre de forma asíncrona vía cola `chain_write` al
+  publicar el lote, no mediante un endpoint síncrono);
   `GET .../anchor-handoff` → JSON `{network:'testnet',function:
   'register_batch',…,signed:false}` sin firmar. El `batchId` del handoff
   es `batchIdHash(lotId)` = **SHA-256 simple** del id de lote — el mismo
@@ -155,11 +163,105 @@ npm test   # suite completa: aislamiento, ciclo de lote, migraciones legacy,
 
 - **`batchId` on-chain (`batchIdHash`)**: SHA-256 simple UTF-8 del id de lote — distinto de la hoja Merkle por diseño.
 
+## Escritura on-chain automática (piloto Testnet)
+
+Con `VINOTRACK_APP=1`, el backend escribe automáticamente en el contrato
+`batch_registry` de Stellar Testnet cuando están configuradas las
+variables de escritura (`src/services/wallet.ts`, `provision.ts`,
+`chain.ts`). Sin ellas, el worker no arranca y la API opera localmente
+sin bloquearse. Ver plantilla completa en `backend/.env.example`.
+
+### Variables de entorno
+
+| Variable | Uso |
+|---|---|
+| `STELLAR_G1_CONTRACT_ID` | ID (`C…`) del contrato Soroban en Testnet. Instancia activa del piloto: `CAW7MWDZBSQG2FPVDWVENMLNYBI4RZHUPATOSCJ7OEFSENCTYC3YV6VT` (ver `contracts/DEPLOYMENTS.md`). |
+| `PILOT_ADMIN_SECRET` | Secret (`S…`) del admin piloto en Testnet (placeholder: `<S…-secret-admin-piloto-testnet>`). Necesaria para `register_actor` y `set_unit_state`. Solo Testnet; jamás usar una cuenta con fondos reales. |
+| `VINOTRACK_WALLET_KEY` | Clave maestra de 32 bytes en hex (64 caracteres; placeholder: `<64-hex-32-bytes>`) para cifrar los secrets custodiados. Obligatoria con `NODE_ENV=production`; en desarrollo usa una clave fija insegura. Generar con `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. |
+| `STELLAR_RPC_URL` | Opcional; por defecto `https://soroban-testnet.stellar.org`. |
+
+Para despliegue en Railway con volumen persistente en `/data`: definir
+`VINOTRACK_APP=1`, `PUBLIC_BASE_URL` (HTTPS), `REGISTRATION_KEY`,
+`DATABASE_PATH=/data/vinotrack-app.db`, `STELLAR_G1_CONTRACT_ID`,
+`PILOT_ADMIN_SECRET` y `VINOTRACK_WALLET_KEY`. `TRUST_PROXY_HOPS=1` ya
+viene fijada en el `Dockerfile`.
+
+### Modelo de custodia y fondeo
+
+- **Custodia en servidor (piloto)**: cada bodega recibe automáticamente
+  una cuenta Stellar al registrarse (`POST /api/wineries`, visible en
+  `winery.stellarAccount`) y cada actor del catálogo recibe la suya al
+  darse de alta (`POST /api/actors`, visible en `actor.stellarAccount`).
+  Las wallets se persisten en `stellar_wallet` y nunca se rotan (el
+  historial on-chain depende de la estabilidad de la identidad).
+- **Cifrado en reposo**: `secret_enc` guarda el secret cifrado con
+  **AES-256-GCM** (`iv.tag.cipher` en hex, IV aleatorio de 12 bytes)
+  bajo `VINOTRACK_WALLET_KEY`. Quien tenga la base SQLite junto con esa
+  clave maestra controla todas las cuentas: aceptable para el piloto en
+  Testnet, **no** para mainnet con valor real (donde corresponde
+  custodia en cliente o KMS/HSM).
+- **Autofondeo por Friendbot**: `scheduleFunding` fondea cada cuenta
+  nueva en segundo plano contra `https://friendbot.stellar.org` (hasta 5
+  reintentos; nunca bloquea el alta). Friendbot existe **solo en
+  Testnet**; en mainnet las cuentas deben fondearse con XLM real.
+
+### Cola persistente (`chain_write`) y operaciones
+
+Cada operación se encola en `chain_write` dentro de la **misma
+transacción SQLite** que el cambio de negocio, con deduplicación por
+`(kind, ref_id)` en estados `pending`/`submitted`/`confirmed`. La cola
+sobrevive reinicios. El worker (`startChainWorker`, tick cada 2 s)
+ejecuta contra Soroban RPC con pre-flight de existencia de cuentas,
+verificación de idempotencia post-crash por lectura (`alreadyEffective`
+para `register_batch` y `register_actor`) y reintentos con backoff
+exponencial (`min(2^attempts, 60)` min, **máximo 8 intentos** antes de
+pasar a `failed`). Las escrituras son **asíncronas**: la verdad
+operativa es la base local hasta que la fila queda en `confirmed`.
+
+Operaciones encoladas automáticamente:
+
+- `register_actor`: alta de bodega (`Winery=1`) o actor del catálogo
+  (`Farm=2`, `Supplier=3`, `Lab=4`, `Auditor=5`, `Importer=6`); firma
+  dual admin + actor.
+- `register_batch`: al publicar un lote cerrado (`POST .../publish`),
+  firmado por la bodega; incluye **backfill** de los eventos
+  preexistentes del lote encolados en orden FIFO detrás del batch.
+- `add_event`: eventos de trazabilidad en lotes publicados
+  (`POST /api/events`). `note` mapea a `Correction(9)` en el contrato;
+  `recall` no es un `EventKind` del contrato y va por `recall_batch`.
+- `set_unit_state`: transiciones reales de estado en
+  `POST /api/v/:code/scan` (los reescaneos sin cambio de estado no
+  generan tx), firmadas por el **admin piloto** como operador global.
+- `attest`: al acusar una invitación de tercero
+  (`POST /api/invitations/:token/acknowledge`), firmado por la wallet
+  del actor invitado.
+- `recall_batch`: al retirar un lote (`POST .../recall`), firmado por la
+  bodega.
+
+Visibilidad en API:
+
+- Las respuestas de lotes (`publicLot`) incluyen el campo `chain`
+  (`{status, txHash, ledger, explorer}` o `null` si el pipeline no
+  corrió para ese lote).
+- `GET /api/mode` expone `chainWrites` (booleano) junto a `mode` y
+  `g1Configured`.
+
+### Límites del piloto
+
+- **Un solo proceso**: la serialización por cuenta fuente
+  (`inflightBySource`) es en memoria; correr más de un proceso sobre la
+  misma SQLite provocaría colisiones de sequence number.
+- **Latencia**: ~5–10 s por transacción hasta confirmación en ledger.
+- **Scans de botellas**: se escribe una transacción por transición bajo
+  la cuenta del admin piloto, acotando el throughput efectivo a ~1 tx
+  cada 5 s para scans. Ante escaneos masivos en lotes grandes, las filas
+  se acumulan y drenan secuencialmente desde `chain_write`.
+
 ## Dependencias: riesgo residual aceptado
 
-`npm audit` reporta dos hallazgos cuya corrección exige saltos de major con
-cambios de API que romperían la integración verificada; se mitigaron en la
-aplicación y quedan documentados:
+`@stellar/stellar-sdk` se actualizó a `17.4.0` (las versiones 13/14 no
+parsean la Testnet actual), con lo que desapareció la vulnerabilidad
+transitiva de `toml`. Quedan dos hallazgos documentados en `npm audit`:
 
 - **zod 3.x (CVE-2023-54404)**: la acumulación de issues al validar arrays
   gigantes queda neutralizada porque TODOS los arrays de entrada pasan por
@@ -167,8 +269,6 @@ aplicación y quedan documentados:
   reescribir los ~40 esquemas (`z.ZodIssueCode`, `z.NEVER`, `.strict()`,
   `z.record` de un argumento desaparecen o cambian); hacerlo en una iteración
   dedicada con la suite completa en verde.
-- **`toml` vía `@stellar/stellar-sdk` ≤15**: las vulnerabilidades son todas
-  de parseo TOML y esta base jamás parsea TOML — se usan solo `StrKey`,
-  `rpc.Server`, `TransactionBuilder` y `xdr`. La ruta de código vulnerable
-  es inalcanzable; actualizar a sdk 17 cuando se planifique la migración
-  mayor del cliente Soroban.
+- **`tinypool` (solo desarrollo)**: dependencia transitiva de `vitest` en
+  `devDependencies`; queda fuera de la imagen de producción (`npm prune
+  --omit=dev`) y no se ejecuta en runtime.

@@ -5,6 +5,7 @@ import type { UnitInfo } from "../lib/appApi";
 import { ApiError } from "../lib/api";
 import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
+import { stellarTxExplorerUrl } from "../components/ChainBadge";
 
 type Fase =
   | { fase: "cargando" }
@@ -212,6 +213,9 @@ function UnitInner({ code }: { code: string }) {
   const verifiable = d.ok === true && !recalled;
   const snap = lot?.snapshot ?? null;
   const prov = (snap?.provenance ?? null) as { sources?: { label?: string; pct?: number }[] } | null;
+  const chain = d.chain ?? lot?.chain ?? null;
+  const chainConfirmed = chain?.status === "confirmed" && !recalled;
+  const chainHref = chainConfirmed && chain ? stellarTxExplorerUrl(chain) : null;
 
   return (
     <article className="ficha-publica unidad">
@@ -259,9 +263,23 @@ function UnitInner({ code }: { code: string }) {
           </>
         )}
         <p className="verificacion__nota">
-          Verificación local de la bodega — sin anclaje en Stellar ni certificación externa.
+          {chainConfirmed
+            ? "Verificación de la bodega — con registro on-chain en Stellar Testnet (sin certificación externa)."
+            : "Verificación local de la bodega — sin anclaje en Stellar ni certificación externa."}
           {d.unit?.state === "suspicious" ? " Esta unidad tiene una señal de anomalía: revisala con la bodega." : ""}
         </p>
+        {chainConfirmed && (
+          <p className="unidad__chain">
+            {chainHref ? (
+              <a href={chainHref} target="_blank" rel="noopener noreferrer">
+                verificación on-chain en testnet <span aria-hidden="true">↗</span>
+              </a>
+            ) : (
+              <span>verificación on-chain en testnet</span>
+            )}
+            {chain?.ledger != null ? ` · ledger ${chain.ledger}` : ""}
+          </p>
+        )}
       </section>
 
       {snap && (

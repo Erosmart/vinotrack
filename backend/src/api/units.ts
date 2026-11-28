@@ -5,6 +5,7 @@ import { scanLimiter, rateLimited } from "../services/auth.js";
 import { buildMerkleTree, verifyProof, type MerkleTree } from "../services/merkle.js";
 import { leafHash } from "../services/merkle.js";
 import { ELABEL_I18N } from "./helpers.js";
+import { enqueueWrite, chainWritesEnabled, chainWriteStatus, pilotAdminKeypair, UNIT_STATE } from "../services/chain.js";
 
 // ===== Rutas públicas por unidad (/v/:code) — SOLO lectura de lotes
 // publicados. GET nunca registra escaneo (Reg. (UE) 2021/2117); el scan
@@ -141,6 +142,9 @@ function lotSummary(u: UnitJoin) {
     recalledReason: u.lot_state === "recalled" ? u.recalled_reason : null,
     dataHash: u.data_hash,
     hasReceipt,
+    // estado del anclaje on-chain — la verificación pública muestra el badge
+    // y el link al explorer cuando la escritura está confirmada en testnet
+    chain: chainWriteStatus("register_batch", u.lot_id),
     snapshot: snap,
     elabelI18n: ELABEL_I18N,
   };
@@ -233,6 +237,31 @@ const scanSchema = z
   })
   .strict();
 
+
+/* Encola set_unit_state on-chain para una transición real de estado.
+   Lo firma el admin piloto como operador global — no requiere firma de la
+   bodega, así que los scans anónimos escriben sin fricción. El code_hash es
+   la MISMA hoja Merkle domain-separated que compromete el lote. Llamar
+   siempre dentro de transacción SQLite. */
+const CHAIN_UNIT_STATE: Record<string, number> = {
+  active: UNIT_STATE.Active,
+  scanned: UNIT_STATE.Scanned,
+  opened: UNIT_STATE.Opened,
+  voided: UNIT_STATE.Voided,
+  suspicious: UNIT_STATE.Suspicious,
+};
+function enqueueUnitStateWrite(code: string, newState: string) {
+  if (!chainWritesEnabled()) return;
+  const admin = pilotAdminKeypair();
+  const chainState = CHAIN_UNIT_STATE[newState];
+  if (!admin || !chainState) return;
+  enqueueWrite("set_unit_state", `${code}:${newState}`, {
+    codeHash: leafHash(code),
+    newState: chainState,
+    operator: admin.publicKey(),
+  });
+}
+
 unitsRouter.post("/v/:code/scan", scanLimiter, (req, res, next) => {
   try {
     const parsed = scanSchema.safeParse(req.body);
@@ -301,6 +330,12 @@ unitsRouter.post("/v/:code/scan", scanLimiter, (req, res, next) => {
         `UPDATE unit SET state=?, scan_count=scan_count+1,
            first_scan_at=COALESCE(first_scan_at, datetime('now')) WHERE id=?`,
       ).run(newState, u!.unit_id);
+      // transición on-chain: cada cambio de estado de la botella se ancla en
+      // testnet — evidencia pública de consumo/anomalía. Solo cuando el
+      // estado REALMENTE cambia (los re-escaneos no generan escritura).
+      if (newState !== u!.unit_state) {
+        enqueueUnitStateWrite(req.params.code, newState);
+      }
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");

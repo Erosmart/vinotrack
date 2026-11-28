@@ -3,8 +3,11 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { requireSession } from "../services/auth.js";
 import { generateCodes, codeHash } from "../services/codes.js";
-import { merkleRoot } from "../services/merkle.js";
+import { merkleRoot, leafHash } from "../services/merkle.js";
 import { batchIdHash, payloadHash } from "../services/hash.js";
+import { enqueueWrite, chainWritesEnabled, chainWriteStatus, pilotAdminKeypair, UNIT_STATE } from "../services/chain.js";
+import { ensureWineryIdentity, wineryOnchainAccount } from "../services/provision.js";
+import { enqueueLotEventWrites } from "./events.js";
 import { unitUrl, lotUrl, qrPng } from "../services/qr.js";
 import {
   txt,
@@ -418,6 +421,8 @@ lotsRouter.get("/bottling-lots", (req, res) => {
       bottledOn: r.bottled_at, state: r.state,
       published: r.published === 1, hasMerkle: r.has_merkle === 1,
       formatMl: r.format_ml,
+      // estado del anclaje on-chain — una lectura SQLite por fila, sin RPC
+      chain: chainWriteStatus("register_batch", r.id as string),
     })),
   );
 });
@@ -772,7 +777,27 @@ lotsRouter.post("/bottling-lots/:id/publish", (req, res) => {
   if (lot.published === 1) return res.json(publicLot(lot as LotDb));
   if (lot.state !== "closed")
     return res.status(409).json({ error: "solo se publica un lote cerrado" });
-  db.prepare(`UPDATE bottling_lot SET published=1 WHERE id=?`).run(lot.id);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(`UPDATE bottling_lot SET published=1 WHERE id=?`).run(lot.id);
+    // anclaje on-chain automático: la escritura queda encolada en la misma
+    // transacción que la publicación — el worker la confirma en testnet.
+    if (chainWritesEnabled() && lot.data_hash) {
+      const account = ensureWineryIdentity(res.locals.wineryId);
+      enqueueWrite("register_batch", lot.id, {
+        batchId: batchIdHash(lot.id),
+        dataHash: lot.data_hash,
+        merkleRoot: lot.merkle_root ?? "0".repeat(64),
+        winery: account,
+      });
+      // eventos declarados antes de publicar: se anclan detrás del batch
+      enqueueLotEventWrites(lot.id, 1, res.locals.wineryId);
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
   res.json(publicLot(ownedLot(lot.id, res.locals.wineryId) as LotDb));
 });
 
@@ -805,6 +830,15 @@ lotsRouter.post("/bottling-lots/:id/recall", (req, res) => {
       JSON.stringify({ reason: parsed.data.reason, declaredBy: "bodega" }),
       payloadHash({ lot: lot.id, kind: "recall", reason: parsed.data.reason }),
     );
+    // retiro on-chain: el contrato marca el batch Recalled y bloquea nuevos
+    // eventos — la protección del consumidor más crítica, va a testnet.
+    if (chainWritesEnabled()) {
+      const account = wineryOnchainAccount(res.locals.wineryId) ?? ensureWineryIdentity(res.locals.wineryId);
+      enqueueWrite("recall_batch", lot.id, {
+        batchId: batchIdHash(lot.id),
+        caller: account,
+      });
+    }
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
@@ -1027,5 +1061,15 @@ lotsRouter.post("/bottling-lots/:id/units/:unitId/open", (req, res) => {
   if (u.state !== "active" && u.state !== "scanned" && u.state !== "suspicious")
     return res.status(409).json({ error: `la unidad está ${u.state}` });
   db.prepare(`UPDATE unit SET state='opened' WHERE id=?`).run(u.id);
+  // transición on-chain igual que en el scan público: el operador global
+  // firma el cambio de estado de la botella en el contrato.
+  if (chainWritesEnabled() && lot.published === 1) {
+    const codeRow = db.prepare(`SELECT code FROM unit WHERE id = ?`).get(u.id) as { code: string };
+    enqueueWrite("set_unit_state", `${codeRow.code}:opened`, {
+      codeHash: leafHash(codeRow.code),
+      newState: UNIT_STATE.Opened,
+      operator: pilotAdminKeypair()!.publicKey(),
+    });
+  }
   res.json({ id: u.id, state: "opened" });
 });

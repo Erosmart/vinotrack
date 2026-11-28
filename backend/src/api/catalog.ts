@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { StrKey } from "@stellar/stellar-sdk";
 import { db } from "../db.js";
+import { ensureActorIdentity } from "../services/provision.js";
 import { requireSession } from "../services/auth.js";
 import {
   txt,
@@ -65,12 +66,18 @@ catalogRouter.post("/actors", (req, res) => {
       id,
       res.locals.wineryId,
     );
+    // identidad on-chain del actor: wallet custodiada + alta en el contrato
+    // encolada en la misma transacción — sus atestaciones las firma esta cuenta.
+    ensureActorIdentity(id, role);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
     throw e;
   }
-  res.status(201).json({ id, role, name, location: location ?? null, stellarAccount: stellarAccount ?? null });
+  const effective = db
+    .prepare(`SELECT stellar_account FROM actor WHERE id = ?`)
+    .get(id) as { stellar_account: string | null };
+  res.status(201).json({ id, role, name, location: location ?? null, stellarAccount: effective.stellar_account });
 });
 
 function actorOut(row: Record<string, unknown>) {

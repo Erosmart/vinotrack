@@ -20,7 +20,7 @@ if (process.argv.length !== 6) {
       fee: BASE_FEE, networkPassphrase: Networks.TESTNET,
     }).addOperation(call).setTimeout(180).build();
     const prepared = await server.prepareTransaction(tx);
-    const hash = prepared.hash().toString("hex");
+    const hash = Buffer.from(prepared.hash()).toString("hex");
     checkInvocation(prepared.toEnvelope(), hash, expected);
     console.log(JSON.stringify({network: "testnet", signed: false, submitted: false, ...expected,
       proposedFeeStroops: prepared.fee, expiresAtUnix: prepared.timeBounds?.maxTime,

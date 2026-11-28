@@ -37,8 +37,22 @@ const patch = <T>(path: string, body: unknown) =>
   });
 const del = <T>(path: string) => req<T>(path, { method: "DELETE" });
 
+export type ChainWriteStatus = "pending" | "submitted" | "confirmed" | "failed";
+
+export interface ChainStatus {
+  status: ChainWriteStatus;
+  txHash: string | null;
+  ledger: number | null;
+  explorer: string | null;
+}
+
 export interface Session {
-  winery: { id: string; name: string; stellarPublicKey?: string | null };
+  winery: {
+    id: string;
+    name: string;
+    stellarPublicKey?: string | null;
+    stellarAccount?: string | null;
+  };
   operator: { id: string; email: string; role?: string };
 }
 
@@ -74,11 +88,13 @@ export interface WineLot {
   sources: { id: string; pct: number }[];
 }
 export interface BottlingLot {
-  id: string; productId: string; product?: string; vintage: number | null;
+  id: string; productId: string; product?: string; cultivar?: string | null; vintage: number | null;
   plannedQty: number; actualQty: number | null; bottledOn: string | null;
   state: string; published: boolean; recalled: boolean;
   recalledReason: string | null; hasMerkle: boolean;
   dataHash: string | null; merkleRoot: string | null;
+  formatMl?: number;
+  chain?: ChainStatus | null;
   units?: Record<string, number>;
   snapshot?: Record<string, unknown> | null;
   materials?: Record<string, string> | null;
@@ -97,9 +113,11 @@ export interface UnitInfo {
     id: string; product: string; cultivar: string | null; formatMl: number;
     state: string; recalled: boolean; recalledReason: string | null;
     dataHash: string | null; hasReceipt?: boolean;
+    chain?: ChainStatus | null;
     snapshot: Record<string, unknown> | null;
     elabelI18n?: Record<string, Record<string, string>>;
   };
+  chain?: ChainStatus | null;
   merkle?: {
     codeHash?: string;
     proof?: {
@@ -278,6 +296,7 @@ export const appApi = {
     req<{
       payload: Record<string, unknown>; dataHash: string; merkleRoot: string | null;
       recalled: boolean; recalledReason: string | null; registry: string;
+      chain?: ChainStatus | null;
       timeline: { kind: string; level: number; declaredBy: string; description: string | null; revoked: boolean; at: string }[];
       elabelI18n?: Record<string, Record<string, string>>;
     }>(`/l/${encodeURIComponent(id)}`),

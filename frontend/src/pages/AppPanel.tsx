@@ -2,17 +2,23 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   appApi,
-  type Session, type Actor, type Cepa, type Product,
+  type Session, type WineryProfile, type ChainStatus,
+  type Actor, type Cepa, type Product,
   type HarvestLot, type WineLot, type BottlingLot,
 } from "../lib/appApi";
 import { ApiError } from "../lib/api";
 import { modeInfo } from "../lib/mode";
+import {
+  ChainBadge,
+  shortStellarAccount,
+  stellarAccountExplorerUrl,
+} from "../components/ChainBadge";
 
 // ===== Panel VINOTRACK_APP: alta de bodega + espacio de trabajo =====
 // Sesión por cookie httpOnly (misma origen). Todo lo privado pasa por
 // requireSession en el servidor; aquí solo se orquesta la UI.
 
-type Tab = "lotes" | "catalogo" | "origenes" | "documentos";
+type Tab = "lotes" | "catalogo" | "origenes" | "documentos" | "cuenta";
 
 const LOT_STATE_ES: Record<string, string> = {
   draft: "borrador",
@@ -28,14 +34,22 @@ const UNIT_STATE_ES: Record<string, string> = {
 
 export function AppPanel() {
   const [sesion, setSesion] = useState<Session | null | "cargando">("cargando");
+  const [profile, setProfile] = useState<WineryProfile | null>(null);
   const [tab, setTab] = useState<Tab>("lotes");
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [g1, setG1] = useState(false);
+  const [chainWrites, setChainWrites] = useState(false);
 
   useEffect(() => {
     modeInfo()
-      .then((m) => setG1(m.g1Configured))
-      .catch(() => setG1(false));
+      .then((m) => {
+        setG1(m.g1Configured);
+        setChainWrites(m.chainWrites);
+      })
+      .catch(() => {
+        setG1(false);
+        setChainWrites(false);
+      });
   }, []);
 
   const refrescar = useCallback(() => {
@@ -45,10 +59,24 @@ export function AppPanel() {
   }, []);
   useEffect(refrescar, [refrescar]);
 
+  const wineryId = sesion && sesion !== "cargando" ? sesion.winery.id : null;
+  useEffect(() => {
+    if (!wineryId) {
+      setProfile(null);
+      return;
+    }
+    let vivo = true;
+    appApi.winery()
+      .then((p) => { if (vivo) setProfile(p); })
+      .catch(() => { if (vivo) setProfile(null); });
+    return () => { vivo = false; };
+  }, [wineryId]);
+
   const salir = async () => {
     setLogoutError(null);
     try {
       await appApi.logout();
+      setProfile(null);
       setSesion(null); // solo tras confirmación del servidor
     } catch (e) {
       setLogoutError(e instanceof ApiError ? e.message : "no se pudo cerrar la sesión");
@@ -60,23 +88,32 @@ export function AppPanel() {
   if (!sesion)
     return <AuthGate onLogin={setSesion} />;
 
+  const stellarAccount =
+    profile?.stellarAccount ??
+    sesion.winery.stellarAccount ??
+    sesion.winery.stellarPublicKey ??
+    null;
+
   return (
     <div className="panel">
       <header className="panel__cab">
         <div>
           <p className="ficha-publica__kicker">Cuaderno de bodega · modo app</p>
-          <h1 className="panel__titulo">{sesion.winery.name}</h1>
+          <h1 className="panel__titulo">{profile?.name ?? sesion.winery.name}</h1>
           <p className="panel__sub">{sesion.operator.email}</p>
-          {sesion.winery.stellarPublicKey && (
-            <details className="panel__ids">
-              <summary>Identificadores públicos de la bodega</summary>
-              <p className="panel__nota">
-                Id interno: <code>{sesion.winery.id}</code>
-                <br />
-                Cuenta pública Stellar (G1):{" "}
-                <code>{sesion.winery.stellarPublicKey}</code>
-              </p>
-            </details>
+          {stellarAccount && (
+            <div className="panel__stellar-cab">
+              <span className="panel__nota">Identidad Stellar:</span>
+              <a
+                className="stellar-link"
+                href={stellarAccountExplorerUrl(stellarAccount)}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={stellarAccount}
+              >
+                <code>{shortStellarAccount(stellarAccount)}</code> <span aria-hidden="true">↗</span>
+              </a>
+            </div>
           )}
         </div>
         <div className="panel__acciones">
@@ -88,7 +125,13 @@ export function AppPanel() {
       </header>
 
       <nav className="panel__tabs" aria-label="Secciones del panel">
-        {([["lotes", "Lotes"], ["catalogo", "Catálogo"], ["origenes", "Orígenes"], ["documentos", "Documentos y eventos"]] as [Tab, string][]).map(([t, label]) => (
+        {([
+          ["lotes", "Lotes"],
+          ["catalogo", "Catálogo"],
+          ["origenes", "Orígenes"],
+          ["documentos", "Documentos y eventos"],
+          ["cuenta", "Cuenta"],
+        ] as [Tab, string][]).map(([t, label]) => (
           <button
             key={t}
             type="button"
@@ -101,10 +144,18 @@ export function AppPanel() {
         ))}
       </nav>
 
-      {tab === "lotes" && <TabLotes g1={g1} />}
+      {tab === "lotes" && <TabLotes g1={g1} chainWrites={chainWrites} />}
       {tab === "catalogo" && <TabCatalogo />}
       {tab === "origenes" && <TabOrigenes />}
       {tab === "documentos" && <TabDocumentos />}
+      {tab === "cuenta" && (
+        <TabCuenta
+          sesion={sesion}
+          profile={profile}
+          stellarAccount={stellarAccount}
+          chainWrites={chainWrites}
+        />
+      )}
     </div>
   );
 }
@@ -275,15 +326,91 @@ function SourcesEditor({
 
 /* ------------------------- lotes ------------------------- */
 
-function TabLotes({ g1 }: { g1: boolean }) {
+function TabLotes({ g1, chainWrites }: { g1: boolean; chainWrites: boolean }) {
   const lotes = useList<BottlingLot>(appApi.bottlingLots);
   const wines = useList<WineLot>(appApi.wineLots);
   const products = useList<Product>(appApi.products);
   const [sel, setSel] = useState<string | null>(null);
+  const [chainById, setChainById] = useState<Record<string, ChainStatus | null>>({});
   const [form, setForm] = useState({ productId: "", vintage: new Date().getFullYear() - 1, plannedQty: 100, bottledOn: "" });
   const [sources, setSources] = useState<SourceRow[]>([{ id: "", pct: 100 }]);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const onChainUpdate = useCallback((id: string, chain: ChainStatus | null) => {
+    setChainById((prev) => ({ ...prev, [id]: chain }));
+  }, []);
+
+  const chainOf = (l: BottlingLot): ChainStatus | null =>
+    l.chain !== undefined ? l.chain : (chainById[l.id] ?? null);
+
+  // Si GET /bottling-lots no trae `chain` en la fila, consultamos el detalle
+  // de los lotes publicados para mostrar el badge de anclaje on-chain.
+  useEffect(() => {
+    const items = lotes.items;
+    if (!items) return;
+    const missing = items.filter((l) => l.published && l.chain === undefined);
+    if (missing.length === 0) return;
+    let vivo = true;
+    void Promise.all(
+      missing.map((l) =>
+        appApi
+          .getLot(l.id)
+          .then((d) => [l.id, d.chain ?? null] as const)
+          .catch(() => null),
+      ),
+    ).then((entries) => {
+      if (!vivo) return;
+      setChainById((prev) => {
+        const next = { ...prev };
+        for (const e of entries) {
+          if (e) next[e[0]] = e[1];
+        }
+        return next;
+      });
+    });
+    return () => { vivo = false; };
+  }, [lotes.items]);
+
+  // Mientras haya algún lote en pending/submitted, refrescamos cada 5 s para
+  // reflejar la confirmación en testnet sin recargar la página.
+  const pendingIds = (lotes.items ?? [])
+    .filter((l) => {
+      if (!l.published) return false;
+      const st = (l.chain !== undefined ? l.chain : chainById[l.id])?.status;
+      return st === "pending" || st === "submitted";
+    })
+    .map((l) => l.id)
+    .join(",");
+
+  useEffect(() => {
+    if (!pendingIds) return;
+    let vivo = true;
+    const ids = pendingIds.split(",");
+    const timer = window.setInterval(() => {
+      void Promise.all(
+        ids.map((id) =>
+          appApi
+            .getLot(id)
+            .then((d) => [id, d.chain ?? null] as const)
+            .catch(() => null),
+        ),
+      ).then((entries) => {
+        if (!vivo) return;
+        setChainById((prev) => {
+          const next = { ...prev };
+          for (const e of entries) {
+            if (e) next[e[0]] = e[1];
+          }
+          return next;
+        });
+      });
+    }, 5000);
+    return () => {
+      vivo = false;
+      window.clearInterval(timer);
+    };
+  }, [pendingIds]);
 
   const sourcesValid = sources.length > 0 && sources.every((s) => s.id) &&
     new Set(sources.map((s) => s.id)).size === sources.length &&
@@ -348,32 +475,62 @@ function TabLotes({ g1 }: { g1: boolean }) {
       {!wines.items?.length && <p className="panel__nota">Sin vinos de origen — armá la cadena en Orígenes.</p>}
 
       <ul className="panel__lista">
-        {(lotes.items ?? []).map((l) => (
-          <li key={l.id} className="panel__item">
-            <div>
-              <strong>{l.product ?? l.productId}</strong> · {l.vintage} · {l.actualQty ?? l.plannedQty} bot.
-              <span className={`panel__estado panel__estado--${l.state}`}>
-                {LOT_STATE_ES[l.state] ?? l.state}{l.published ? " · publicada" : ""}{l.recalled ? " · RETIRADA" : ""}
-              </span>
-            </div>
-            <div className="panel__acciones">
-              <button type="button" className="btn btn--linea" onClick={() => setSel(sel === l.id ? null : l.id)}>
-                {sel === l.id ? "Cerrar" : "Gestionar"}
-              </button>
-              {l.published && (
-                <Link className="btn btn--linea" to={`/l/${l.id}`}>Ficha pública</Link>
+        {(lotes.items ?? []).map((l) => {
+          const lotChain = chainOf(l);
+          return (
+            <li key={l.id} className="panel__item">
+              <div className="panel__item-cab">
+                <span>
+                  <strong>{l.product ?? l.productId}</strong> · {l.vintage} · {l.actualQty ?? l.plannedQty} bot.
+                </span>
+                <span className={`panel__estado panel__estado--${l.state}`}>
+                  {LOT_STATE_ES[l.state] ?? l.state}{l.published ? " · publicada" : ""}{l.recalled ? " · RETIRADA" : ""}
+                </span>
+                {l.published && <ChainBadge chain={lotChain} size="sm" />}
+              </div>
+              <div className="panel__acciones">
+                <button type="button" className="btn btn--linea" onClick={() => setSel(sel === l.id ? null : l.id)}>
+                  {sel === l.id ? "Cerrar" : "Gestionar"}
+                </button>
+                {l.published && (
+                  <Link className="btn btn--linea" to={`/l/${l.id}`}>Ficha pública</Link>
+                )}
+              </div>
+              {sel === l.id && (
+                <LotManager
+                  lot={l}
+                  chain={lotChain}
+                  g1={g1}
+                  chainWrites={chainWrites}
+                  onChainUpdate={onChainUpdate}
+                  onChange={lotes.reload}
+                />
               )}
-            </div>
-            {sel === l.id && <LotManager lot={l} g1={g1} onChange={lotes.reload} />}
-          </li>
-        ))}
+            </li>
+          );
+        })}
         {lotes.items?.length === 0 && <li className="panel__vacio">Sin lotes todavía.</li>}
       </ul>
     </section>
   );
 }
 
-function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onChange: () => void }) {
+function LotManager({
+  lot,
+  chain,
+  g1,
+  chainWrites,
+  onChainUpdate,
+  onChange,
+}: {
+  lot: BottlingLot;
+  chain: ChainStatus | null;
+  g1: boolean;
+  chainWrites: boolean;
+  onChainUpdate: (id: string, chain: ChainStatus | null) => void;
+  onChange: () => void;
+}) {
+  const [detail, setDetail] = useState<BottlingLot | null>(null);
   const [actualQty, setActualQty] = useState(lot.plannedQty);
   const [confirmClose, setConfirmClose] = useState(false);
   const [reason, setReason] = useState("");
@@ -384,13 +541,38 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
   const [txHash, setTxHash] = useState("");
   const [receiptMsg, setReceiptMsg] = useState<string | null>(null);
 
+  const loadDetail = useCallback(() => {
+    let vivo = true;
+    appApi
+      .getLot(lot.id)
+      .then((d) => {
+        if (!vivo) return;
+        setDetail(d);
+        if (d.chain !== undefined) onChainUpdate(lot.id, d.chain);
+      })
+      .catch(() => { /* fallback a datos de lista */ });
+    return () => { vivo = false; };
+  }, [lot.id, onChainUpdate]);
+
+  useEffect(loadDetail, [loadDetail]);
+
+  const effectiveLot = detail ?? lot;
+  const effectiveChain = detail?.chain !== undefined ? detail.chain : chain;
+
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     if (busy) return;
     setBusy(true); setMsg(null);
     try {
-      await fn();
+      const res = await fn();
+      if (res && typeof res === "object" && "chain" in res) {
+        onChainUpdate(lot.id, (res as BottlingLot).chain ?? null);
+      }
       setMsg(okMsg);
       onChange();
+      appApi.getLot(lot.id).then((d) => {
+        setDetail(d);
+        if (d.chain !== undefined) onChainUpdate(lot.id, d.chain);
+      }).catch(() => {});
     } catch (e) {
       setMsg(e instanceof ApiError ? e.message : "error");
     } finally {
@@ -451,13 +633,19 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
     }
   };
 
-  const canCodes = lot.state === "draft" || lot.state === "bottling";
-  const canClose = lot.state === "draft" || lot.state === "bottling";
-  const canPublish = lot.state === "closed" && !lot.published;
-  const canRecall = lot.state !== "recalled" && (lot.state === "closed" || lot.state === "published" || lot.published);
+  const canCodes = effectiveLot.state === "draft" || effectiveLot.state === "bottling";
+  const canClose = effectiveLot.state === "draft" || effectiveLot.state === "bottling";
+  const canPublish = effectiveLot.state === "closed" && !effectiveLot.published;
+  const canRecall = effectiveLot.state !== "recalled" && (effectiveLot.state === "closed" || effectiveLot.state === "published" || effectiveLot.published);
 
   return (
     <div className="panel__gestor">
+      {effectiveChain && (
+        <div className="panel__chain-detail">
+          <span className="panel__chain-label">Estado on-chain</span>
+          <ChainBadge chain={effectiveChain} size="lg" />
+        </div>
+      )}
       {msg && <p role="status">{msg}</p>}
       <div className="panel__acciones">
         {canCodes && (
@@ -474,17 +662,17 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
         )}
         {canPublish && (
           <button type="button" className="btn btn--tinta" disabled={busy}
-            onClick={() => run(() => appApi.publishLot(lot.id), "Ficha publicada localmente.")}>
-            Publicar ficha local
+            onClick={() => run(() => appApi.publishLot(lot.id), chainWrites ? "Ficha publicada — anclaje en testnet en curso." : "Ficha publicada localmente.")}>
+            {chainWrites ? "Publicar ficha" : "Publicar ficha local"}
           </button>
         )}
-        {Object.values(lot.units ?? {}).some((n) => n > 0) && (
+        {Object.values(effectiveLot.units ?? {}).some((n) => n > 0) && (
           <>
             <a className="btn btn--linea" href={appApi.codesCsvUrl(lot.id)}>CSV códigos</a>
             <a className="btn btn--linea" href={appApi.qrPdfUrl(lot.id)}>QR PDF etiquetas</a>
           </>
         )}
-        {lot.published && (
+        {effectiveLot.published && (
           <>
             <Link className="btn btn--linea" to={`/l/${lot.id}`}>Ver ficha pública</Link>
             <a className="btn btn--linea" href={appApi.lotQrUrl(lot.id)}>QR del lote (PNG)</a>
@@ -569,7 +757,7 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
           )}
         </div>
       )}
-      {lot.published && !lot.recalled && (
+      {effectiveLot.published && !effectiveLot.recalled && (
         <div className="panel__g1">
           <h4>Evidencia externa (Stellar Testnet)</h4>
           {g1 ? (
@@ -589,6 +777,11 @@ function LotManager({ lot, g1, onChange }: { lot: BottlingLot; g1: boolean; onCh
                 Registrar evidencia
               </button>
             </form>
+          ) : chainWrites ? (
+            <p className="panel__nota">
+              El anclaje de lotes publicados en Stellar Testnet corre en
+              automático desde la cuenta custodiada de la bodega.
+            </p>
           ) : (
             <p className="panel__nota">
               Pendiente de G1 — este servidor no tiene configurada la
@@ -733,7 +926,28 @@ function TabCatalogo() {
 
       <h3 className="panel__h3">Actores registrados</h3>
       <ul className="panel__lista">
-        {(actors.items ?? []).map((a) => <li key={a.id}>{a.name} <span className="panel__nota">· {a.role}{a.location ? ` · ${a.location}` : ""}</span></li>)}
+        {(actors.items ?? []).map((a) => (
+          <li key={a.id}>
+            {a.name}{" "}
+            <span className="panel__nota">
+              · {a.role}{a.location ? ` · ${a.location}` : ""}
+            </span>
+            {a.stellarAccount && (
+              <>
+                {" "}
+                <a
+                  className="stellar-link"
+                  href={stellarAccountExplorerUrl(a.stellarAccount)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={a.stellarAccount}
+                >
+                  <code>{shortStellarAccount(a.stellarAccount)}</code> <span aria-hidden="true">↗</span>
+                </a>
+              </>
+            )}
+          </li>
+        ))}
         {actors.items?.length === 0 && <li className="panel__vacio">Ninguno todavía.</li>}
       </ul>
       <h3 className="panel__h3">Catálogo de cepas</h3>
@@ -1152,12 +1366,96 @@ function TabDocumentos() {
             )}
             <p className="panel__nota">
               Las invitaciones son acuses locales de lectura — no son firma
-              digital ni aumentan el nivel de verificación. El anclaje en
-              Stellar (G1) no está disponible: la API responde 503 honesto.
+              digital ni aumentan el nivel de verificación.
             </p>
           </div>
         </div>
       )}
+    </section>
+  );
+}
+
+/* ------------------------- cuenta y perfil ------------------------- */
+
+function TabCuenta({
+  sesion,
+  profile,
+  stellarAccount,
+  chainWrites,
+}: {
+  sesion: Session;
+  profile: WineryProfile | null;
+  stellarAccount: string | null;
+  chainWrites: boolean;
+}) {
+  return (
+    <section>
+      <h2 className="panel__h2">Perfil y cuenta de la bodega</h2>
+
+      <div className="panel__card">
+        <h3>Identidad Stellar</h3>
+        {stellarAccount ? (
+          <>
+            <div className="panel__cuenta-fila">
+              <code title={stellarAccount}>{shortStellarAccount(stellarAccount)}</code>
+              <a
+                className="stellar-link"
+                href={stellarAccountExplorerUrl(stellarAccount)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Ver cuenta en Stellar Expert <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+            <p className="panel__nota">
+              Cuenta Stellar custodiada — las escrituras de trazabilidad se anclan
+              en testnet con esta identidad.
+            </p>
+            {chainWrites && (
+              <p className="panel__nota">
+                Estado del nodo: anclaje automático en Stellar Testnet activo.
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="panel__nota">
+            Esta bodega todavía no tiene una cuenta Stellar custodiada asignada.
+          </p>
+        )}
+      </div>
+
+      <div className="panel__card" style={{ marginTop: "1rem" }}>
+        <h3>Datos de la bodega</h3>
+        <dl className="panel__cuenta-dl">
+          <div>
+            <dt>Razón social</dt>
+            <dd>{profile?.name ?? sesion.winery.name}</dd>
+          </div>
+          <div>
+            <dt>Operador</dt>
+            <dd>
+              {sesion.operator.email}
+              {sesion.operator.role ? ` (${sesion.operator.role})` : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>CUIT</dt>
+            <dd>{profile?.cuit ?? "—"}</dd>
+          </div>
+          <div>
+            <dt>Nº INV</dt>
+            <dd>{profile?.invNumber ?? "—"}</dd>
+          </div>
+          <div>
+            <dt>Dirección</dt>
+            <dd>{profile?.address ?? "—"}</dd>
+          </div>
+          <div>
+            <dt>ID de bodega</dt>
+            <dd><code>{sesion.winery.id}</code></dd>
+          </div>
+        </dl>
+      </div>
     </section>
   );
 }

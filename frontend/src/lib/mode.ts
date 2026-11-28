@@ -9,6 +9,8 @@ export interface ModeInfo {
   // true solo si el servidor tiene las 3 variables G1 válidas —
   // jamás expone contrato/cuenta, solo el booleano.
   g1Configured: boolean;
+  // true si el pipeline de escritura on-chain en Stellar testnet está activo.
+  chainWrites: boolean;
 }
 
 let cached: Promise<ModeInfo> | null = null;
@@ -18,11 +20,12 @@ export function modeInfo(): Promise<ModeInfo> {
     const p = fetch("/api/mode", { headers: { accept: "application/json" } })
       .then((r) => {
         if (!r.ok) throw new Error(`modo ${r.status}`);
-        return r.json() as Promise<{ mode?: string; g1Configured?: boolean }>;
+        return r.json() as Promise<{ mode?: string; g1Configured?: boolean; chainWrites?: boolean }>;
       })
       .then((j): ModeInfo => ({
         mode: j?.mode === "app" || j?.mode === "none" ? (j.mode as AppMode) : "demo",
         g1Configured: j?.g1Configured === true,
+        chainWrites: j?.chainWrites === true,
       }))
       .catch((e) => {
         cached = null; // el próximo intento reintenta de verdad
@@ -39,4 +42,8 @@ export async function appMode(): Promise<AppMode> {
 
 export async function g1Configured(): Promise<boolean> {
   return (await modeInfo()).g1Configured;
+}
+
+export async function chainWritesEnabled(): Promise<boolean> {
+  return (await modeInfo()).chainWrites;
 }
