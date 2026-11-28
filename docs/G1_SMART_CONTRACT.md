@@ -676,9 +676,8 @@ Estas convenciones deben quedar fijadas antes de implementar backend:
    units, UTF-8, sin whitespace insignificante y formato numérico finito estable.
 3. `event_hash = sha256(canonical_event_json)`. Si existe un documento/PDF de
    respaldo, su hash exacto va aparte en `doc_hash`; no se mezclan ambos conceptos.
-4. `code_hash` debe tener una única convención documentada por G2 y ser la misma
-   que el backend usa para `set_unit_state/get_unit` y para vincular el estado
-   con la hoja Merkle correspondiente.
+4. `code_hash = leafHash(code) = sha256(0x00 || utf8(code))`. Backend usa este
+   mismo digest como clave DB, hoja Merkle y key de `set_unit_state/get_unit`.
 5. Merkle leaves/nodes deben tener dominio separado:
    `sha256(0x00 || utf8(code))` para hojas y
    `sha256(0x01 || left_32bytes || right_32bytes)` para nodos internos.

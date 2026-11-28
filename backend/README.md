@@ -27,3 +27,4 @@ npm run build                # tsc build
   - Leaves are sorted by ascending 32-byte leaf-hash unsigned byte order (equivalent to lowercase hex order); empty trees and duplicate codes are rejected.
   - RFC 6962 recursive shape: for `n == 1` root is the leaf hash; for `n > 1` split at `k`, the largest power of two strictly less than `n` (no trailing-node duplication).
   - `MerkleProof` carries `{ leafIndex, treeSize, siblings: Array<{ position: "left" | "right", hash }> }` ordered bottom-up; `verifyProof` validates shape, metadata, and exact RFC 6962 positions and returns `false` on malformed or invalid proofs without throwing.
+  - `codeHash(code)` in `src/services/codes.ts` is exactly `leafHash(code)`, so the DB key, Merkle leaf, and on-chain `set_unit_state/get_unit` key are the same digest.
