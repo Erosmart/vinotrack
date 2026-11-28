@@ -1,19 +1,27 @@
-import express from "express";
-import { catalogRouter } from "./routes/catalog.js";
-import { lotsRouter } from "./routes/lots.js";
-import { eventsRouter } from "./routes/events.js";
-import { publicRouter } from "./routes/public.js";
+import { createApp } from "./app.js";
 
-const app = express();
-app.use(express.json({ limit: "5mb" }));
-
-// Spec técnica §6 — API REST
-app.use(catalogRouter);   // /wineries /actors /cepas /products
-app.use(lotsRouter);      // /harvest-lots /wine-lots /bottling-lots
-app.use("/events", eventsRouter);
-app.use(publicRouter);    // /l/:lot /v/:code (públicas, sin tracking)
-
-app.get("/health", (_req, res) => res.json({ ok: true }));
-
+// Config antes de crear la app: createApp valida modos/flags y decide
+// la base de datos; aquí solo se resuelve bind y puerto.
 const port = Number(process.env.PORT ?? 3000);
-app.listen(port, () => console.log(`vinotrack-backend listening on :${port}`));
+
+// Bind: loopback siempre; HOST explícito solo en modo app con
+// configuración segura (PUBLIC_BASE_URL https). app.ts ya rechazó las
+// combinaciones inválidas de flags; aquí se valida el socket.
+const hostEnv = process.env.HOST;
+let host = "127.0.0.1";
+if (hostEnv && hostEnv !== "127.0.0.1" && hostEnv !== "localhost" && hostEnv !== "::1") {
+  const secure = (process.env.PUBLIC_BASE_URL ?? "").startsWith("https://");
+  if (process.env.VINOTRACK_APP === "1" && secure) {
+    host = hostEnv; // deploy real: HTTPS obligatorio
+  } else {
+    console.error(
+      `HOST=${hostEnv} rechazado: se requiere VINOTRACK_APP=1 y PUBLIC_BASE_URL https://`,
+    );
+    process.exit(1);
+  }
+}
+
+const app = await createApp();
+app.listen(port, host, () =>
+  console.log(`vinotrack-backend listening on http://${host}:${port}`),
+);

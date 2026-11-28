@@ -1,104 +1,646 @@
 openapi: 3.0.3
 info:
   title: Vinotrack API
-  version: 0.1.0
-  description: Catálogo, lotes (cosecha→vino→embotellado), unidades, eventos, e-label UE, QR y verificación Stellar. Spec canónica: /spec técnica.md §6.
+  version: 0.3.0
+  description: >-
+    Un solo proceso Express sirve /api en tres modos excluyentes:
+    HERBARIO_DEMO=1 (demo de un operador, sin auth, semillas ficticias),
+    VINOTRACK_APP=1 (multi-bodega con sesiones cookie httpOnly) o ninguno
+    (solo /health). Las rutas compartidas cambian de comportamiento según
+    el modo — cada path lo indica en su descripción. El anclaje on-chain
+    (G1) NO envía ni firma nada: /anchor responde 503 honesto, existe un
+    handoff JSON sin firmar y, SOLO si el servidor define las tres
+    variables STELLAR_G1_* (contrato C…, id de bodega, cuenta pública G…),
+    se puede registrar/verificar evidencia de una transacción Testnet ya
+    existente por lectura pura (ver /bottling-lots/{id}/receipt y
+    /l/{id}/receipt). GET /health vive en la raíz del servidor,
+    fuera de este prefijo /api.
+servers:
+  - url: http://127.0.0.1:3000/api
 paths:
-  # --- catálogo y actores ---
-  /wineries:
-    post: { summary: Alta de bodega (+ cuenta Stellar custodiada), responses: { "201": { description: Created } } }
-  /actors:
-    post: { summary: Alta de finca/proveedor/lab/auditor/importador, responses: { "201": { description: Created } } }
-  /cepas:
-    get: { summary: Catálogo cerrado de varietales, responses: { "200": { description: Lista } } }
-  /products:
-    post: { summary: SKU — cepas, formato, IG, plantilla e-label, responses: { "201": { description: Created } } }
+  /mode:
+    get:
+      summary: Modo de ejecución del servidor
+      responses:
+        "200":
+          description: "{mode:'demo'|'app'|'none', g1Configured?} — g1Configured solo en modo app"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [demo, app, none] }
+                  g1Configured: { type: boolean }
 
-  # --- pipeline de lotes ---
+  # ===== auth (solo modo app) =====
+  /wineries:
+    post:
+      summary: Alta atómica bodega+operador+sesión (nunca reclama bodega existente)
+      description: >-
+        Demo loopback: registro abierto. VINOTRACK_APP: exige REGISTRATION_KEY
+        configurada y coincidente; si falta, deshabilitado (403). Email UNIQUE
+        normalizado; scrypt + timingSafeEqual; rate limit por IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, maxLength: 120 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                registrationKey: { type: string }
+      responses:
+        "201": { description: Bodega creada + cookie vt_session }
+        "400": { description: Datos inválidos / JSON requerido }
+        "403": { description: Registro no permitido / origen cruzado }
+        "409": { description: Email ya registrado }
+        "415": { description: Content-Type no JSON }
+        "429": { description: Rate limit }
+  /session:
+    post:
+      summary: Login → cookie httpOnly SameSite=Strict (Secure si https)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200": { description: "Sesión {winery,operator} + cookie" }
+        "401": { description: Credenciales inválidas }
+        "429": { description: Rate limit }
+    get:
+      summary: whoami de la sesión actual
+      responses:
+        "200":
+          description: >-
+            "{winery:{id,name,stellarPublicKey?},operator:{id,email}} —
+            stellarPublicKey (G…) solo si G1 está configurado PARA esta
+            bodega; nunca claves privadas ni correos en DTOs públicos."
+        "401": { description: Sin sesión }
+    delete:
+      summary: Logout — invalida el token en servidor (cookie/Origin válidos, sin body)
+      responses:
+        "204": { description: Sesión destruida }
+        "401": { description: Sin sesión }
+
+  # ===== catálogo (solo modo app, requiere sesión) =====
+  /actors:
+    get:
+      summary: Actores propios (farm/supplier/lab/auditor/importer)
+      responses:
+        "200": { description: Lista de actores }
+        "401": { description: Sin sesión }
+    post:
+      summary: Crear actor — owner vía actor_owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, role]
+              properties:
+                name: { type: string, maxLength: 160 }
+                role: { type: string, enum: [farm, supplier, lab, auditor, importer] }
+                location: { type: string, maxLength: 160 }
+                stellarAccount: { type: string }
+      responses:
+        "201": { description: Actor creado }
+        "400": { description: Datos inválidos }
+        "401": { description: Sin sesión }
+  /cepas:
+    get:
+      summary: Catálogo de cepas regional (Malbec, Chardonnay, Torrontés, Bonarda, Syrah, Cabernet Sauvignon, Petit Verdot, Semillón)
+      responses:
+        "200": { description: "[{id,name,region}]" }
+  /products:
+    get:
+      summary: SKUs propios
+      responses:
+        "200": { description: "[{id,name,cultivar,formatMl,region,elabel}]" }
+        "401": { description: Sin sesión }
+    post:
+      summary: >-
+        SKU {name,cultivar,formatMl,region?,elabel} — elabel obligatorio:
+        {lang∈es|en|it|fr|pt|de, ingredients[1..60], allergens[],
+        per100ml{energyKj,energyKcal,fatMg,saturatesMg,carbsMg,sugarsMg,
+        proteinMg,saltMg}} — 8 unidades enteras 0..100000 acotadas.
+        cultivar debe existir en /cepas.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: SKU creado }
+        "400": { description: e-label/cultivar inválido }
+        "401": { description: Sin sesión }
+        "404": { description: Cepa desconocida }
+  /products/{id}:
+    get:
+      summary: SKU propio (ajeno → 404)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: SKU }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+
+  # ===== orígenes (solo modo app, requiere sesión) =====
   /harvest-lots:
-    post: { summary: Entrega de uva (finca, cepa, kg, fecha, Brix), responses: { "201": { description: Created } } }
+    get:
+      summary: Cosechas propias
+      responses:
+        "200": { description: Lista }
+        "401": { description: Sin sesión }
+    post:
+      summary: "{farmId,cepaId,kg,deliveredOn,brix?} — farmId debe ser actor propio con rol 'farm'"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: Cosecha }
+        "400": { description: Datos inválidos }
+        "401": { description: Sin sesión }
+        "404": { description: Actor/cepa ajeno o inexistente }
   /wine-lots:
-    post: { summary: Lote de vino: mezcla de cosechas con % + insumos, responses: { "201": { description: Created } } }
+    get:
+      summary: Vinos de origen propios con fuentes
+      responses:
+        "200": { description: "[{id,vessel,startedOn,sources:[{id,pct}]}]" }
+        "401": { description: Sin sesión }
+    post:
+      summary: "{vessel,startedOn?,sources:[{id,pct}]} — % enteros suman 100, sin duplicados ni fuentes ajenas"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: Vino }
+        "400": { description: Mezcla inválida }
+        "401": { description: Sin sesión }
+        "404": { description: Fuente ajena }
   /wine-lots/{id}/analysis:
     post:
-      summary: Análisis lab/INV — doc_hash del PDF → add_event on-chain
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "201": { description: Created } }
+      summary: >-
+        Análisis de laboratorio del vino → wine_analysis privado
+        {pdfBase64 ≤2MiB magic %PDF-, number?, issuedAt?}. El vino no
+        necesita estar embotellado.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: "{id,docHash}" }
+        "400": { description: PDF inválido }
+        "401": { description: Sin sesión }
+        "404": { description: Vino ajeno/inexistente }
+  /wine-lots/{id}/analyses:
+    get:
+      summary: Análisis del vino (metadatos, sin bytes)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Lista de análisis }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno }
+  /wine-analyses/{id}/download:
+    get:
+      summary: Descarga privada del PDF de análisis (solo dueño)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: application/pdf attachment }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+
+  # ===== embotellado (modo app: auth+tenant; modo demo: operador único) =====
   /bottling-lots:
-    post: { summary: Crear lote de embotellado L-AAAA-NNNN, responses: { "201": { description: Created } } }
+    get:
+      summary: >-
+        App: lotes propios con estado/unidades. Demo: lotes del operador
+        único (sin auth). Ambos: solo propios.
+      responses:
+        "200": { description: Lista de lotes }
+        "401": { description: "App: sin sesión" }
+    post:
+      summary: >-
+        App: {productId,vintage,plannedQty,bottledOn,sources:[{id,pct}],
+        nutrition?,materials?} — fuentes = wine_lots propios, % suman 100.
+        Demo: {product,vintage,plannedQty,bottledOn} contra fixture.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: Lote en borrador }
+        "400": { description: Datos/mezcla inválidos }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Producto/fuente ajena (app) }
   /bottling-lots/{id}:
     get:
-      summary: Vista completa — cosechas, eventos, docs, niveles
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Bottling lot view } }
+      summary: >-
+        Lote propio: snapshot, dataHash, merkleRoot, unidades por estado,
+        fuentes. Ajeno → 404. Demo: mismo shape sobre fixture.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Lote }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno/inexistente }
   /bottling-lots/{id}/codes:
     post:
-      summary: Generar códigos únicos aleatorios (qty + 2% margen)
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Codes generated } }
+      summary: >-
+        Genera ceil(plannedQty*1.02) códigos (máx. 10 000 planificadas;
+        prefijo alfabético seguro anti-fórmulas). Transaccional e
+        idempotente — reintento devuelve el estado actual.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Estado (ya existían) }
+        "201": { description: Recién generados }
+        "400": { description: Lote demasiado grande }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+        "409": { description: Ya no es borrador }
   /bottling-lots/{id}/close:
     post:
-      summary: Cierre — cantidad real, activa códigos usados, anula sobrantes
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Closed } }
+      summary: >-
+        Cierre atómico: activa los primeros actualQty seriales, anula el
+        excedente, congela snapshot (bodega, SKU, cepa, región, e-label,
+        provenance) + dataHash + merkle_root sobre hojas elegibles
+        (active/scanned/suspicious/opened). Reintento idéntico OK;
+        distinto → 409. Demo: mismo contrato sobre fixture.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actualQty]
+              properties: { actualQty: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Cerrado/congelado }
+        "400": { description: actualQty fuera de rango }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+        "409": { description: Conflicto o estado inválido }
+  /bottling-lots/{id}/publish:
+    post:
+      summary: Publica la ficha local (idempotente; nunca anclaje) — solo cerrado
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Publicado }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+        "409": { description: Estado inválido }
+  /bottling-lots/{id}/recall:
+    post:
+      summary: "Retirada {reason} — histórico conservado, idempotente; fichas públicas avisan sin badge verde"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string, maxLength: 300 } }
+      responses:
+        "200": { description: Retirado }
+        "400": { description: Motivo requerido }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
   /bottling-lots/{id}/anchor:
     post:
-      summary: data_hash + merkle_root → register_batch on-chain
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: "{ txHash }" } }
-  /bottling-lots/{id}/elabel:
+      summary: >-
+        SIEMPRE 503 {code:'REGISTRY_UNAVAILABLE'} — G1 no configurado.
+        Nunca finge tx, URL ni estado certificado.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "503": { description: "{code:'REGISTRY_UNAVAILABLE',error:'Contrato de G1 no configurado'}" }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+  /bottling-lots/{id}/receipt:
+    post:
+      summary: >-
+        Registra evidencia G1 de una transacción Testnet YA existente
+        {txHash: 64-hex minúscula}. Solo lectura on-chain: la API jamás
+        firma ni envía. Requiere G1 configurado para ESTA bodega
+        (STELLAR_G1_CONTRACT_ID C…, STELLAR_G1_WINERY_ID, STELLAR_G1_
+        WINERY_PUBLIC_KEY G…), lote cerrado+publicado+serializado+no
+        retirado. Verifica la invocación register_batch exacta y el
+        estado ACTUAL get_batch; re-verifica el lote tras la lectura y
+        solo entonces inserta (INSERT OR IGNORE; otra tx/contrato → 409).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [txHash]
+              properties:
+                txHash: { type: string, pattern: "^[0-9a-f]{64}$" }
+      responses:
+        "201": { description: "{status:'registered',txHash,contract,registeredAtLedger,readAtLedger,state,explorer}" }
+        "200": { description: "Misma evidencia ya registrada (idempotente)" }
+        "400": { description: txHash inválido }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno o G1 configurado para otra bodega }
+        "409": { description: Lote no elegible u otra evidencia registrada }
+        "422": { description: "{code:'EVIDENCE_MISMATCH'} — la evidencia no cuadra con este lote" }
+        "503": { description: "{code:'G1_NOT_CONFIGURED'|'G1_UNAVAILABLE'}" }
+  /bottling-lots/{id}/anchor-handoff:
     get:
-      summary: e-label UE (ingredientes, nutrición/100 ml, alérgenos)
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: E-label } }
-  /bottling-lots/{id}/qr:
-    get:
-      summary: QR por lote o mapa de códigos por botella
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: QR payload } }
-  /bottling-lots/{id}/qr.pdf:
-    get:
-      summary: Hoja imprimible de etiquetas/stickers
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: PDF } }
+      summary: >-
+        JSON de solo lectura para cuando G1 exista:
+        {network:'testnet',function:'register_batch',batchId (=codeHash del
+        lote, 64-hex),lot,dataHash,merkleRoot,wineryAddress?,signed:false}
+        — NO firmado ni enviado.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Handoff }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+        "409": { description: Lote sin cerrar }
   /bottling-lots/{id}/codes.csv:
     get:
-      summary: Export para imprenta de datos variables
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: CSV } }
+      summary: >-
+        CSV serial,código,url absoluta (PUBLIC_BASE_URL),estado — celdas
+        fórmula sanitizadas; el código crudo conserva prefijo alfabético.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: text/csv }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+  /bottling-lots/{id}/qr.pdf:
+    get:
+      summary: >-
+        PDF imprimible A4 de QR en grilla fija 3×3 por página
+        (?page= entero ≥1, &per= 1..9, default 9). Lote sin seriales →
+        hoja única con el QR del lote. Nunca genera miles de imágenes.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: per, in: query, schema: { type: integer, minimum: 1, maximum: 9, default: 9 } }
+      responses:
+        "200": { description: application/pdf }
+        "400": { description: page/per inválidos }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
+  /bottling-lots/{id}/qr:
+    get:
+      summary: >-
+        PNG del QR de la ficha pública del lote (ambos modos).
+        Demo: apunta a PUBLIC_BASE_URL/l/:id.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: image/png attachment }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno/no publicado (demo) }
+  /bottling-lots/{id}/scans:
+    get:
+      summary: "Resumen de escaneos {lotId,byState:{state→n},anomalies:[{approx_country,created_at,anomaly}]}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Resumen }
+        "401": { description: "App: sin sesión" }
+        "404": { description: Ajeno }
 
-  # --- eventos y firmas ---
-  /events:
-    post: { summary: Evento de cadena (apunta al lote), responses: { "201": { description: Created } } }
-  /events/{id}/attest:
+  # ===== documentos / eventos / invitaciones (solo modo app) =====
+  /bottling-lots/{id}/docs:
+    get:
+      summary: "{documents:[metadatos+doc_hash], wineAnalyses:[metadatos de análisis vinculados]}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Documentos y análisis vinculados }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno }
     post:
-      summary: Tx firmada por tercero → sube nivel de verificación
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Attested } }
+      summary: "Subir PDF privado {type, pdfBase64 ≤2MiB magic %PDF-, number?} — BLOB en SQLite"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: "{id,docHash}" }
+        "400": { description: PDF inválido }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno }
+  /documents/{id}/download:
+    get:
+      summary: Descarga privada del PDF (solo dueño, attachment) — nunca pública
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: application/pdf }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno/inexistente }
+  /events:
+    post:
+      summary: "{lotId,kind,description,actorId?} — declarado por la bodega, nivel 1; actorId debe ser propio"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: Evento }
+        "400": { description: Datos inválidos }
+        "401": { description: Sin sesión }
+        "404": { description: Lote/actor ajeno }
+  /bottling-lots/{id}/events:
+    get:
+      summary: Eventos del lote con revocaciones append-only
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Lista de eventos }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno }
   /events/{id}/revoke:
     post:
-      summary: Anula certificado o retira el lote
-      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Revoked } }
-
-  # --- públicas (sin tracking) ---
-  /l/{lot}:
+      summary: "{reason} — revoked + event_revocation append-only; idempotente ante reintento idéntico"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string, maxLength: 300 } }
+      responses:
+        "200": { description: Revocado }
+        "400": { description: Motivo requerido }
+        "401": { description: Sin sesión }
+        "404": { description: Ajeno }
+  /events/{id}/invitations:
+    post:
+      summary: >-
+        {actorId} → token de un solo uso (72 h), store solo SHA-256.
+        Requiere evento no revocado y actor propio; revocar el evento
+        invalida invitaciones pendientes.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actorId]
+              properties: { actorId: { type: string } }
+      responses:
+        "201": { description: "{token,expiresAt} — se muestra una vez" }
+        "400": { description: Datos inválidos }
+        "401": { description: Sin sesión }
+        "404": { description: Evento/actor ajeno }
+        "409": { description: Evento revocado }
+  /invitations/{token}:
     get:
-      summary: Página pública por lote (opción A)
-      parameters: [ { name: lot, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Public lot data } }
+      summary: >-
+        Portal público de mínima divulgación (sin datos internos del actor
+        ni del operador). Expirada/revocada → 410 sin detalles.
+        Acuse local — NO firma ni sube nivel.
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{event,actor,expiresAt,expired,acknowledged,revoked,notice}" }
+        "404": { description: Token desconocido }
+        "410": { description: Expirada o revocada }
+  /invitations/{token}/acknowledge:
+    post:
+      summary: Acuse atómico local (una vez; expirada/revocada → 410, repetida → 409)
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{acknowledged:true,notice}" }
+        "404": { description: Token desconocido }
+        "409": { description: Ya acusada }
+        "410": { description: Expirada/revocada }
+
+  # ===== público (sin sesión; solo datos publicados) =====
+  /herbario:
+    get:
+      summary: >-
+        App: índice público mínimo de lotes publicados
+        [{id,product,cultivar,vintage,bottles,bottledOn,state,recalled}].
+        Demo: lista completa del herbario (fixture + publicados).
+      responses:
+        "200": { description: Lista }
+  /l/{id}:
+    get:
+      summary: >-
+        Ficha pública del lote publicado: payload congelado + dataHash +
+        merkleRoot + hasReceipt (booleano: hay evidencia G1 registrada)
+        + timeline declarada. Draft/cerrado-no-publicado → 404.
+        Demo: {payload,dataHash,registry:'local'} del fixture.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Ficha }
+        "404": { description: No publicada/inexistente }
+  /l/{id}/receipt:
+    get:
+      summary: >-
+        Verificación ACTUAL (pública, rate-limited) de la evidencia G1
+        del lote publicado. Sin fila → {status:'unregistered'}; config
+        desvíada/retirado/lectura fallida → {status:'unavailable'};
+        NUNCA positivo con datos viejos. Solo {status:'matches',dataHash,
+        txHash,contract,registeredAtLedger,readAtLedger,state,explorer}
+        cuando la lectura Testnet actual confirma la invocación exacta.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{status:'unregistered'|'unavailable'|'matches',…}" }
+        "404": { description: No publicado }
+        "429": { description: Rate limit }
+  /l/{id}/verify:
+    get:
+      summary: >-
+        Verificación estructurada del lote publicado:
+        {state,recalled,local:{dataHash,merkleRoot,snapshotHashOk,registry},
+        testnet:{status:'unavailable',code:'REGISTRY_UNAVAILABLE'}} —
+        el anclaje/envío Testnet está bloqueado; la evidencia de solo
+        lectura vive en /l/{id}/receipt.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Estado de verificación }
+        "404": { description: No publicado }
   /v/{code}:
     get:
-      summary: Página pública por botella + prueba Merkle (opción B)
-      parameters: [ { name: code, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: Public unit data } }
+      summary: >-
+        Estado público de la unidad (solo modo app): active/scanned/
+        opened/suspicious de lotes publicados dan ok:true + prueba Merkle
+        para recomputar en cliente; lot.hasReceipt indica evidencia G1.
+        generated/voided/recalled → honesto, nunca verde. GET no registra
+        escaneo.
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Unidad }
+        "404": { description: Desconocido/no publicado }
   /v/{code}/verify:
     get:
-      summary: Re-hash + prueba Merkle vs raíz on-chain
-      parameters: [ { name: code, in: path, required: true, schema: { type: string } } ]
-      responses: { "200": { description: "{ verified, txUrl }" } }
+      summary: "{verified, codeHash, proof, root, registry:'local'} — verificación local sin anclar"
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Verificación }
+        "404": { description: Desconocido }
   /v/{code}/scan:
     post:
-      summary: Evento de escaneo (país aprox, device) — anti-clone
-      parameters: [ { name: code, in: path, required: true, schema: { type: string } } ]
-      responses: { "204": { description: Recorded } }
+      summary: >-
+        Escaneo anónimo explícito {scanId aleatorio, country? 2 letras}.
+        Idempotente por scanId+code; rate limit por IP; sin IP/device en
+        DB. Anomalías → 'suspicious', nunca "fraude".
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scanId]
+              properties:
+                scanId: { type: string, maxLength: 80 }
+                country: { type: string, pattern: "^[A-Za-z]{2}$" }
+      responses:
+        "200": { description: "{ok,state,anomaly,idempotent?}" }
+        "400": { description: Datos inválidos / scanId duplicado en otro código }
+        "404": { description: Unidad no verificable }
+        "429": { description: Rate limit }
