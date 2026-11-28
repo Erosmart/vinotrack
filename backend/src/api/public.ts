@@ -1,0 +1,137 @@
+import { Router } from "express";
+import { db } from "../db.js";
+import { payloadHash } from "../services/hash.js";
+import { ELABEL_I18N } from "./helpers.js";
+
+// ===== Ficha pública del lote (VINOTRACK_APP) =====
+// Solo lotes published=1. Expone el snapshot congelado + hash + línea de
+// tiempo pública (eventos declarados, sin datos internos del actor).
+export const publicRouter = Router();
+
+// Índice público mínimo: solo publicados, con cepa y estado de retirada.
+publicRouter.get("/herbario", (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT b.id, p.name AS product, p.cultivar, b.vintage, b.actual_qty,
+              b.bottled_at, b.state
+       FROM bottling_lot b JOIN product p ON p.id = b.product_id
+       WHERE b.published = 1 ORDER BY b.bottled_at DESC, b.id DESC LIMIT 200`,
+    )
+    .all() as Record<string, unknown>[];
+  res.json(
+    rows.map((r) => ({
+      id: r.id,
+      product: r.product,
+      cultivar: r.cultivar ?? null,
+      vintage: r.vintage,
+      bottles: r.actual_qty,
+      bottledOn: r.bottled_at,
+      state: r.state,
+      recalled: r.state === "recalled",
+    })),
+  );
+});
+
+publicRouter.get("/l/:id", (req, res) => {
+  const lot = db
+    .prepare(
+      `SELECT b.id, b.state, b.published, b.recalled_reason, b.snapshot_json,
+              b.data_hash, b.merkle_root, p.name AS product, p.cultivar,
+              p.format_ml, p.ig AS region
+       FROM bottling_lot b JOIN product p ON p.id = b.product_id
+       WHERE b.id = ? AND b.published = 1`,
+    )
+    .get(req.params.id) as Record<string, unknown> | undefined;
+  if (!lot) return res.status(404).json({ error: "ficha no encontrada" });
+
+  const events = db
+    .prepare(
+      `SELECT kind, level, payload_json, revoked, created_at
+       FROM chain_event WHERE bottling_lot_id = ? ORDER BY created_at`,
+    )
+    .all(lot.id as string) as Record<string, unknown>[];
+
+  let snapshot: Record<string, unknown> | null = null;
+  try {
+    snapshot = lot.snapshot_json ? JSON.parse(lot.snapshot_json as string) : null;
+  } catch {
+    snapshot = null;
+  }
+
+  // ¿hay evidencia G1 registrada para ESTE lote? Solo un booleano —
+  // evita lecturas RPC innecesarias; el detalle vive en /l/:id/receipt.
+  const hasReceipt = !!db
+    .prepare(`SELECT 1 FROM g1_receipt WHERE lot_id = ?`)
+    .get(String(lot.id));
+
+  res.json({
+    payload: snapshot ?? {
+      lot: lot.id, product: lot.product, cultivar: lot.cultivar,
+      region: lot.region, formatMl: lot.format_ml, state: lot.state,
+    },
+    dataHash: lot.data_hash,
+    merkleRoot: lot.merkle_root,
+    registry: "local",
+    recalled: lot.state === "recalled",
+    hasReceipt,
+    recalledReason: lot.state === "recalled" ? lot.recalled_reason : null,
+    timeline: events.map((e) => {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = e.payload_json ? JSON.parse(e.payload_json as string) : {};
+      } catch { /* noop */ }
+      return {
+        kind: e.kind,
+        level: e.level,
+        declaredBy: "bodega",
+        description: payload.description ?? null,
+        revoked: e.revoked === 1,
+        at: e.created_at,
+      };
+    }),
+    elabelI18n: ELABEL_I18N,
+    verify: {
+      local: "/api/l/:id + /api/v/:code — recomputar SHA-256 del payload",
+      anchored: false,
+      note: "Sin anclaje en Stellar — registro local de la bodega.",
+    },
+  });
+});
+
+// Verificación estructurada del lote: estado local actual + anclaje
+// bloqueado explícito (G1 no configurado — nunca un falso "anclado").
+publicRouter.get("/l/:id/verify", (req, res) => {
+  const lot = db
+    .prepare(
+      `SELECT b.id, b.state, b.published, b.data_hash, b.merkle_root, b.snapshot_json
+       FROM bottling_lot b WHERE b.id = ? AND b.published = 1`,
+    )
+    .get(req.params.id) as Record<string, unknown> | undefined;
+  if (!lot) return res.status(404).json({ error: "ficha no encontrada" });
+  let snapshotHashOk: boolean | null = null;
+  try {
+    const snap = lot.snapshot_json ? JSON.parse(lot.snapshot_json as string) : null;
+    if (snap && lot.data_hash) {
+      snapshotHashOk = payloadHash(snap) === lot.data_hash;
+    }
+  } catch {
+    snapshotHashOk = null;
+  }
+  res.json({
+    lot: lot.id,
+    state: lot.state,
+    recalled: lot.state === "recalled",
+    local: {
+      dataHash: lot.data_hash,
+      merkleRoot: lot.merkle_root,
+      snapshotHashOk,
+      registry: "local",
+    },
+    testnet: {
+      status: "unavailable",
+      code: "REGISTRY_UNAVAILABLE",
+      error: "Contrato de G1 no configurado",
+    },
+    note: "Verificación local de la bodega — el anclaje Testnet está bloqueado hasta G1.",
+  });
+});
