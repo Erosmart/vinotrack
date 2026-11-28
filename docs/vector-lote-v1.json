@@ -12,8 +12,13 @@
     "bottles": 600,
     "elabel": {
       "lang": "es",
-      "ingredients": ["Uvas", "Conservante: dióxido de azufre"],
-      "allergens": ["Sulfitos"],
+      "ingredients": [
+        "Uvas",
+        "Conservante: dióxido de azufre"
+      ],
+      "allergens": [
+        "Sulfitos"
+      ],
       "per100ml": {
         "energyKj": 330,
         "energyKcal": 79,
@@ -28,8 +33,10 @@
   },
   "expected": {
     "canonicalUtf8Bytes": 400,
-    "batchIdHex": "064a9d53743ee9e14d2624a7ad08275614869ea50d6b87afd5cffbb4a6069eaa",
+    "batchIdHex": "9e9a200ba9c316a4bb7b0f281c0fe5c3e9f0dca07605468a26ccd1b414993737",
     "dataHashHex": "bcba3e6be83c4e53aa476f0d53185b4b2c2c4288217c53afab69065324b3e737",
-    "merkleRoot": null
+    "merkleRoot": null,
+    "wineryPublicKey": "GAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEARIHQ",
+    "batchIdDerivation": "sha256(wineryPublicKey + \":\" + lot) — namespace por cuenta: el id de lote es un contador local de cada bodega y sin namespace dos bodegas con la misma numeración colisionan en el keyspace global del contrato"
   }
 }

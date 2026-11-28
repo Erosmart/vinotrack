@@ -418,11 +418,14 @@ describe("regresiones de la corrección", () => {
 
     const hand = await authed.get(`/api/bottling-lots/${lot.id}/anchor-handoff`);
     expect(hand.body.batchId).toMatch(/^[0-9a-f]{64}$/);
-    // batchId = SHA-256 simple del id (la derivación de vector-lote-v1.json y
-    // de expectedBatch on-chain) — NO la hoja Merkle domain-separated.
+    // batchId = SHA-256 de la cuenta de la bodega y el id (la derivación de
+    // vector-lote-v1.json y de expectedBatch on-chain) — NO la hoja Merkle
+    // domain-separated. El handoff provisiona la identidad al derivarlo.
     const { batchIdHash } = await import("../services/hash.js");
     const { leafHash } = await import("../services/merkle.js");
-    expect(hand.body.batchId).toBe(batchIdHash(lot.id));
+    const { db } = await import("../db.js");
+    const w = db.prepare("SELECT stellar_account FROM winery WHERE id = (SELECT p.winery_id FROM bottling_lot b JOIN product p ON p.id = b.product_id WHERE b.id = ?)").get(lot.id) as { stellar_account: string };
+    expect(hand.body.batchId).toBe(batchIdHash(w.stellar_account, lot.id));
     expect(hand.body.batchId).not.toBe(leafHash(lot.id));
     expect(hand.body.lot).toBe(lot.id);
     expect(hand.body.signed).toBe(false);

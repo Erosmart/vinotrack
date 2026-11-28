@@ -785,7 +785,7 @@ lotsRouter.post("/bottling-lots/:id/publish", (req, res) => {
     if (chainWritesEnabled() && lot.data_hash) {
       const account = ensureWineryIdentity(res.locals.wineryId);
       enqueueWrite("register_batch", lot.id, {
-        batchId: batchIdHash(lot.id),
+        batchId: batchIdHash(account, lot.id),
         dataHash: lot.data_hash,
         merkleRoot: lot.merkle_root ?? "0".repeat(64),
         winery: account,
@@ -835,7 +835,7 @@ lotsRouter.post("/bottling-lots/:id/recall", (req, res) => {
     if (chainWritesEnabled()) {
       const account = wineryOnchainAccount(res.locals.wineryId) ?? ensureWineryIdentity(res.locals.wineryId);
       enqueueWrite("recall_batch", lot.id, {
-        batchId: batchIdHash(lot.id),
+        batchId: batchIdHash(account, lot.id),
         caller: account,
       });
     }
@@ -866,9 +866,10 @@ lotsRouter.get("/bottling-lots/:id/anchor-handoff", (req, res) => {
     function: "register_batch",
     // SHA-256 simple del id legible (sin dominio Merkle) — es la derivación
     // que espera expectedBatch al verificar register_batch on-chain
-    // (docs/vector-lote-v1.json). Usar codeHash/leafHash aquí producía un
-    // batchId incompatible que ninguna evidencia podía validar.
-    batchId: batchIdHash(lot.id),
+    // (docs/vector-lote-v1.json), con namespace por cuenta de la bodega.
+    // Usar codeHash/leafHash aquí producía un batchId incompatible que
+    // ninguna evidencia podía validar.
+    batchId: batchIdHash(ensureWineryIdentity(res.locals.wineryId), lot.id),
     lot: lot.id,
     dataHash: lot.data_hash,
     merkleRoot: lot.merkle_root ?? null,

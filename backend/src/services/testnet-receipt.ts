@@ -28,7 +28,7 @@ export function expectedBatch(sheet: unknown, contract: string, winery: string, 
   const dataHash = payloadHash(record.payload);
   if (record.dataHash !== dataHash) mismatch("huella del snapshot local");
   return {
-    batchId: batchIdHash(lot),
+    batchId: batchIdHash(winery, lot),
     dataHash, merkleRoot, contract, winery,
   };
 }

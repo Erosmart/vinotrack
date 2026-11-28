@@ -106,6 +106,17 @@ export interface BottlingUnit {
 export interface UnitInventory {
   lotId: string; total: number; limit: number; offset: number; units: BottlingUnit[];
 }
+export interface UnitTimelineEvent {
+  kind: string;
+  description: string | null;
+  actorName: string | null;
+  actorRole: string | null;
+  level: number;
+  confirmed: boolean;
+  revoked: boolean;
+  at: string;
+}
+
 export interface UnitInfo {
   ok: boolean;
   unit?: { state: string; firstScanAt?: string | null; scanCount?: number };
@@ -118,6 +129,7 @@ export interface UnitInfo {
     elabelI18n?: Record<string, Record<string, string>>;
   };
   chain?: ChainStatus | null;
+  timeline?: UnitTimelineEvent[];
   merkle?: {
     codeHash?: string;
     proof?: {

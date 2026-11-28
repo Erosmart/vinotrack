@@ -334,7 +334,7 @@ function enqueueEventWrite(
   if (!chainKind) return;
   const account = ensureWineryIdentity(wineryId);
   enqueueWrite("add_event", eventId, {
-    batchId: batchIdHash(lot.id),
+    batchId: batchIdHash(account, lot.id),
     eventHash,
     kind: chainKind,
     docHash: null,
@@ -603,8 +603,16 @@ invitationsRouter.post("/invitations/:token/acknowledge", (req, res) => {
         | undefined;
       if (inv) {
         const actorAccount = ensureActorIdentity(inv.actor_id, inv.role);
+        const owner = db
+          .prepare(
+            `SELECT p.winery_id FROM bottling_lot b
+             JOIN product p ON p.id = b.product_id WHERE b.id = ?`,
+          )
+          .get(inv.bottling_lot_id) as { winery_id: string } | undefined;
+        if (!owner) throw new Error("lote del evento inexistente");
+        const wineryAccount = ensureWineryIdentity(owner.winery_id);
         enqueueWrite("attest", `${inv.bottling_lot_id}:${inv.event_hash}:${inv.actor_id}`, {
-          batchId: batchIdHash(inv.bottling_lot_id),
+          batchId: batchIdHash(wineryAccount, inv.bottling_lot_id),
           eventHash: inv.event_hash,
           actor: actorAccount,
         });

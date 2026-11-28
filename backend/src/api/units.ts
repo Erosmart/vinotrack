@@ -195,6 +195,37 @@ unitsRouter.get("/v/:code", publicReadLimiter, (req, res) => {
   const g = gate(u);
   if (g) return res.status(g.status).json(g.body);
   const proof = proofFor(u!);
+  // trazabilidad pública del lote: los eventos declarados con su actor,
+  // si el tercero los confirmó (acuse) y si hay atestación on-chain —
+  // es el relato completo que ve quien escanea el QR de la botella.
+  const events = db
+    .prepare(
+      `SELECT e.kind, e.payload_json, e.level, e.created_at, e.revoked,
+              a.name AS actor_name, a.role AS actor_role,
+              EXISTS(SELECT 1 FROM invitation i
+                     WHERE i.event_id = e.id AND i.acknowledged_at IS NOT NULL) AS confirmed
+       FROM chain_event e LEFT JOIN actor a ON a.id = e.actor_id
+       WHERE e.bottling_lot_id = ? ORDER BY e.created_at, e.rowid`,
+    )
+    .all(u!.lot_id) as Record<string, unknown>[];
+  const timeline = events.map((e) => {
+    let description: string | null = null;
+    try {
+      description = (JSON.parse(e.payload_json as string) as { description?: string }).description ?? null;
+    } catch { /* noop */ }
+    return {
+      kind: e.kind,
+      description,
+      actorName: e.actor_name ?? null,
+      actorRole: e.actor_role ?? null,
+      level: e.level,
+      confirmed: e.confirmed === 1,
+      revoked: e.revoked === 1,
+      at: e.created_at,
+    };
+  });
+  const chain = chainWriteStatus("register_batch", u!.lot_id);
+  const anchored = chain?.status === "confirmed" && u!.lot_state !== "recalled";
   res.json({
     ok: true,
     unit: {
@@ -203,11 +234,14 @@ unitsRouter.get("/v/:code", publicReadLimiter, (req, res) => {
       scanCount: u!.scan_count,
     },
     lot: lotSummary(u!),
+    timeline,
     merkle: proof
       ? { codeHash: proof.codeHash, proof: proof.proof, root: proof.root, verified: proof.valid }
       : { note: "lote sin seriales — verificación de lote solamente" },
     registry: "local",
-    note: "Verificación local del registro de la bodega — sin anclaje en Stellar.",
+    note: anchored
+      ? "Verificación de la bodega anclada en Stellar Testnet — sin certificación externa."
+      : "Verificación local del registro de la bodega — sin anclaje confirmado en Stellar.",
   });
 });
 

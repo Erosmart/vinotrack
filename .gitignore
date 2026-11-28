@@ -21,3 +21,6 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# salida de backend/scripts/fabrica-demo.mjs
+demo-fabrica/

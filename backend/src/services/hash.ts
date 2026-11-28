@@ -120,14 +120,20 @@ export function fileHash(buf: Buffer | Uint8Array): string {
 }
 
 /**
- * batchId on-chain de G1 para un lote: SHA-256 simple del id legible UTF-8
- * (sin dominio Merkle). Es la derivación que fija docs/vector-lote-v1.json y
- * la que verifica expectedBatch al leer register_batch en Testnet.
+ * batchId on-chain de G1 para un lote: SHA-256 de la cuenta Stellar de la
+ * bodega y el id legible UTF-8 (sin dominio Merkle). Es la derivación que
+ * fija docs/vector-lote-v1.json y la que verifica expectedBatch al leer
+ * register_batch en Testnet.
+ *
+ * El namespace por bodega es necesario porque el id de lote es un contador
+ * LOCAL de cada bodega (L-2026-0001): sin la cuenta en la derivación, dos
+ * bodegas con la misma numeración colisionarían en el keyspace global del
+ * contrato y la segunda jamás podría registrar su batch.
  *
  * NO usar codeHash/leafHash aquí: esos llevan el prefijo de dominio 0x00 del
  * árbol de Merkle de unidades y producen un batchId distinto que jamás
  * coincidiría con la evidencia registrada on-chain.
  */
-export function batchIdHash(lotId: string): string {
-  return createHash("sha256").update(lotId, "utf8").digest("hex");
+export function batchIdHash(wineryPubKey: string, lotId: string): string {
+  return createHash("sha256").update(`${wineryPubKey}:${lotId}`, "utf8").digest("hex");
 }

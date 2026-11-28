@@ -138,7 +138,8 @@ Segunda superficie, multi-tenant, en el mismo proceso:
   publicar el lote, no mediante un endpoint síncrono);
   `GET .../anchor-handoff` → JSON `{network:'testnet',function:
   'register_batch',…,signed:false}` sin firmar. El `batchId` del handoff
-  es `batchIdHash(lotId)` = **SHA-256 simple** del id de lote — el mismo
+  es `batchIdHash(wineryPubKey, lotId)` = **SHA-256 de la cuenta de la bodega
+  y el id de lote** — el mismo
   digest que verifica `expectedBatch` on-chain — NO la hoja Merkle
   domain-separated (son convenciones distintas a propósito).
 - `app.ts` monta `/api` JSON 404 primero y `WEB_DIST` (dist absoluto del
@@ -161,7 +162,7 @@ npm test   # suite completa: aislamiento, ciclo de lote, migraciones legacy,
   - `MerkleProof` carries `{ leafIndex, treeSize, siblings: Array<{ position: "left" | "right", hash }> }` ordered bottom-up; `verifyProof` validates shape, metadata, and exact RFC 6962 positions and returns `false` on malformed or invalid proofs without throwing.
   - `codeHash(code)` in `src/services/codes.ts` is exactly `leafHash(code)`, so the DB key, Merkle leaf, and on-chain `set_unit_state/get_unit` key are the same digest.
 
-- **`batchId` on-chain (`batchIdHash`)**: SHA-256 simple UTF-8 del id de lote — distinto de la hoja Merkle por diseño.
+- **`batchId` on-chain (`batchIdHash`)**: SHA-256 UTF-8 de `cuentaBodega:idLote` — el id de lote es un contador local por bodega y el namespace por cuenta evita colisiones entre bodegas en el keyspace global del contrato. Distinto de la hoja Merkle por diseño.
 
 ## Escritura on-chain automática (piloto Testnet)
 

@@ -15,6 +15,28 @@ type Fase =
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+const KIND_ES: Record<string, string> = {
+  harvest: "Cosecha",
+  elaboration: "Elaboración",
+  aging: "Crianza",
+  analysis: "Análisis",
+  bottling: "Embotellado",
+  export: "Exportación",
+  import: "Importación",
+  cert: "Sello / certificación",
+  note: "Nota",
+  recall: "Retiro",
+};
+
+const ROLE_ES: Record<string, string> = {
+  winery: "bodega",
+  farm: "finca",
+  supplier: "proveedor",
+  lab: "laboratorio",
+  auditor: "auditoría",
+  importer: "importador",
+};
+
 function bytesToHex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -298,6 +320,39 @@ function UnitInner({ code }: { code: string }) {
               </div>
             ) : null}
           </dl>
+        </section>
+      )}
+
+      {d.timeline && d.timeline.length > 0 && (
+        <section className="trazabilidad" aria-labelledby="t-traza">
+          <h2 className="verificacion__titulo" id="t-traza">Recorrido declarado del lote</h2>
+          <ol className="trazabilidad__lista">
+            {d.timeline.map((ev, i) => (
+              <li key={i} className={`trazabilidad__item${ev.revoked ? " trazabilidad__item--revocado" : ""}`}>
+                <p className="trazabilidad__paso">
+                  <strong>{KIND_ES[ev.kind] ?? ev.kind}</strong>
+                  {ev.actorName && (
+                    <span className="trazabilidad__actor">
+                      {" "}· {ev.actorName}
+                      {ev.actorRole ? ` (${ROLE_ES[ev.actorRole] ?? ev.actorRole})` : ""}
+                    </span>
+                  )}
+                  {ev.confirmed && !ev.revoked && (
+                    <span className="trazabilidad__confirma" title="El actor confirmó esta declaración con acuse registrado">
+                      confirmado por el actor
+                    </span>
+                  )}
+                  {ev.revoked && <span className="trazabilidad__revocado">invalidado</span>}
+                </p>
+                {ev.description && <p className="trazabilidad__desc">{ev.description}</p>}
+                <p className="trazabilidad__fecha">{String(ev.at).replace("T", " ").slice(0, 16)}</p>
+              </li>
+            ))}
+          </ol>
+          <p className="verificacion__nota">
+            Declaraciones de la cadena registradas en VinoTrack — la confirmación del actor
+            es un acuse de recibo, no una certificación independiente.
+          </p>
         </section>
       )}
 
