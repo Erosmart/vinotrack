@@ -105,10 +105,11 @@ flowchart TD
     B -->|Winery firma add_event| E[ChainEvent level 1/2]
     E -->|Farm/Supplier/Importer firma attest| L3[level hasta 3]
     E -->|Lab/Auditor firma attest| L4[level hasta 4 si el tipo lo permite]
-    E -->|Winery revoke| X[event.revoked]
+    E -->|Winery/Admin revoke| X[event.revoked]
+    E -->|Actor/Admin revoke_attestation| AR[attestation revoked<br/>level recalculado]
     B -->|Winery mark_exported| EX[Exported]
-    B -->|Winery recall_batch| RC[Recalled]
-    O -->|set_unit_state| U[Unit state<br/>Generated→Active→Scanned/Opened]
+    B -->|Winery/Admin recall_batch| RC[Recalled]
+    O -->|set_unit_state| U[Unit state<br/>sin registro→Active/Scanned/Opened/Voided/Suspicious]
 ```
 
 Principio central:
@@ -135,12 +136,13 @@ y ejecución. Estas son las decisiones recomendadas:
 | D4 | Revocación vs recall | `revoke(batch,event)` mezcla revocar evento y retirar lote | Separar `revoke` y `recall_batch` |
 | D5 | Exportación | No hay función para pasar a `Exported` | Agregar `mark_exported` |
 | D6 | Estado de unidades | `set_unit_state` sin actor sería escribible por cualquiera | Agregar operators autorizados por admin |
-| D7 | Nivel 2 | La spec define nivel 2 “documentado”, pero el contrato no puede inferirlo solo del hash | Decidir: parámetro `documented: bool` en `add_event` o mantener nivel 2 solo off-chain |
-| D8 | Tipo de evento | Strings libres permiten inconsistencias | Vocabulario controlado en minúsculas y validado |
-| D9 | TTL | La spec no contempla state archival | Política `persistent` + bump-on-access/write + job de mantenimiento |
+| D7 | Nivel 2 | La spec define nivel 2 “documentado”, pero el contrato no puede inferirlo solo del hash | **Resuelto en la implementación:** `add_event` recibe `doc_hash: Option<BytesN<32>>`; `Some(non_zero)` inicia en nivel 2 y `None` inicia en nivel 1 |
+| D8 | Tipo de evento | Strings libres permiten inconsistencias | **Resuelto en la implementación:** `EventKind` enum con valores estables `#[repr(u32)]` |
+| D9 | TTL | La spec no contempla state archival | Política `persistent` + bump en constructor/escrituras + job de mantenimiento; las lecturas no extienden TTL |
 
-Estas decisiones conviene confirmarlas antes de implementar porque afectan la
-ABI del contrato y el backend.
+Estas decisiones ya quedaron reflejadas en la ABI implementada para el MVP de
+testnet. Cambios posteriores de ABI exigen redeploy porque el contrato es
+inmutable.
 
 ---
 
@@ -175,14 +177,19 @@ Los tres primeros estados pertenecen al backend.
 
 #### `UnitState`
 
-| Estado | Significado |
-| --- | --- |
-| `Generated` | Código creado, todavía no activo |
-| `Active` | Código válido tras cierre del lote |
-| `Scanned` | Código escaneado al menos una vez |
-| `Opened` | Botella abierta; terminal |
-| `Voided` | Código anulado/roto/no usado; terminal |
-| `Suspicious` | Posible clone/re-scan/geografía incompatible |
+| Estado/condición | On-chain u off-chain | Significado |
+| --- | --- | --- |
+| sin `UnitRecord` (`None`) | pre-on-chain / Merkle-only | Código generado e incluido en el Merkle tree, sin escritura individual todavía |
+| `Active = 1` | on-chain | Código válido tras cierre del lote |
+| `Scanned = 2` | on-chain | Código escaneado al menos una vez |
+| `Opened = 3` | on-chain | Botella abierta; terminal |
+| `Voided = 4` | on-chain | Código anulado/roto/no usado; terminal |
+| `Suspicious = 5` | on-chain | Posible clone/re-scan/geografía incompatible |
+
+`Generated` queda únicamente como estado lógico/off-chain. No existe en la ABI
+on-chain: para evitar escrituras innecesarias, la ausencia de `UnitRecord`
+significa que el código todavía solo se valida por Merkle proof. La primera
+escritura puede pasar directamente a cualquiera de los cinco estados on-chain.
 
 ### 5.2 Structs
 
@@ -209,9 +216,10 @@ Los tres primeros estados pertenecen al backend.
 
 | Campo | Tipo conceptual | Significado |
 | --- | --- | --- |
-| `event_hash` | `BytesN<32>` | Hash del documento/payload del evento |
+| `event_hash` | `BytesN<32>` | `sha256(canonical_event_json)` |
 | `batch_id` | `BytesN<32>` | Lote al que apunta |
-| `kind` | `String` corta | Tipo controlado del evento |
+| `kind` | `EventKind` | Tipo controlado del evento |
+| `doc_hash` | `Option<BytesN<32>>` | Hash del documento/PDF de respaldo; `Some(non_zero)` implica nivel inicial 2 |
 | `author` | `Address` | En MVP, la bodega del lote |
 | `timestamp` | `u64` | Timestamp ledger |
 | `level` | `u32` | Nivel actual 1–4 |
@@ -222,24 +230,27 @@ Los tres primeros estados pertenecen al backend.
 
 | Campo | Significado |
 | --- | --- |
+| `batch_id` | Lote dueño del evento |
 | `event_hash` | Evento attestado |
 | `actor` | Firmante |
 | `role` | Rol del firmante al momento de firmar |
 | `level` | Nivel aportado por esa firma |
 | `timestamp` | Timestamp ledger |
+| `revoked` | Si el actor/admin retiró esta attestation |
 
 ### 5.3 Claves de storage
 
 | Key | Storage | Valor | Comentario |
 | --- | --- | --- | --- |
 | `Admin` | instance | `Address` | Config global mínima |
+| `PendingAdmin` | instance | `Address` | Segunda etapa de rotación admin |
 | `Actor(address)` | persistent | `Actor` | Registro de actores |
 | `Operator(address)` | persistent | `bool` | Operators de escaneo |
 | `Batch(batch_id)` | persistent | `Batch` | Lote anclado |
-| `BatchEvents(batch_id)` | persistent | `Vec<BytesN<32>>` | Índice de eventos por lote |
-| `Event(event_hash)` | persistent | `ChainEvent` | Evento individual |
-| `Attestation(event_hash,actor)` | persistent | `Attestation` | Una attestation por actor/evento |
-| `Unit(code_hash)` | persistent | `UnitState` | Estado de botella/código |
+| `BatchEvents(batch_id)` | persistent | `Vec<BytesN<32>>` | Índice paginable de eventos por lote |
+| `Event(batch_id,event_hash)` | persistent | `ChainEvent` | Evento individual con clave compuesta anticolisión |
+| `Attestation(batch_id,event_hash,actor)` | persistent | `Attestation` | Una attestation por actor/evento/lote |
+| `Unit(code_hash)` | persistent | `UnitRecord` | Estado y timestamp de botella/código |
 
 ---
 
@@ -262,23 +273,29 @@ Reglas:
 - `mark_exported` solo debe permitir `Anchored → Exported`.
 - `recall_batch` debe permitir `Anchored → Recalled` y `Exported → Recalled`.
 - `Recalled` es terminal.
-- No tiene sentido permitir nuevos eventos/attestations sobre un lote retirado,
-  salvo correcciones administrativas explícitas off-chain.
+- Un lote retirado no admite nuevos eventos ni nuevas attestations. La
+  implementación sí permite `revoke` y `revoke_attestation` después del recall
+  como limpieza/auditoría posterior, porque esas operaciones no revalidan el
+  lote ni crean nueva evidencia positiva.
 
 ### 6.2 Unidad/botella
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Generated
-    Generated --> Active
-    Generated --> Voided
+    [*] --> Active: primera escritura on-chain
+    [*] --> Scanned: primera escritura on-chain
+    [*] --> Opened: primera escritura on-chain
+    [*] --> Voided: primera escritura on-chain
+    [*] --> Suspicious: primera escritura on-chain
     Active --> Scanned
     Active --> Opened
     Active --> Suspicious
     Active --> Voided
     Scanned --> Opened
     Scanned --> Suspicious
+    Scanned --> Voided
     Suspicious --> Active: corrección operador
+    Suspicious --> Scanned: corrección operador
     Suspicious --> Opened
     Suspicious --> Voided
     Opened --> [*]
@@ -289,9 +306,13 @@ Reglas:
 
 - `Opened` es irreversible.
 - `Voided` es terminal.
-- `Generated` es el valor por defecto de un código sin entrada explícita.
-- La validez real del código no depende solo de `Unit`: depende de que el código
-  esté incluido en el Merkle tree cuyo root está en `Batch`.
+- No existen transiciones al mismo estado.
+- La ausencia de entrada (`None`) equivale a código Merkle-only/pre-on-chain;
+  cualquiera de los cinco estados on-chain puede ser la primera escritura.
+- La validez real del código no depende solo de `UnitRecord`: depende de que el
+  código esté incluido en el Merkle tree cuyo root está en `Batch`.
+- Reescaneos repetidos después de `Opened` son alertas anti-clone off-chain; no
+  generan transiciones on-chain adicionales.
 - `Suspicious` puede corregirse porque el anti-clone usa señales off-chain y
   puede tener falsos positivos.
 
@@ -306,7 +327,14 @@ Reglas:
 - Se ejecuta una vez durante deploy.
 - Guarda `Admin` en instance storage.
 - Requiere firma de `admin`.
-- No debe existir una función `init` posterior que pueda front-runearse.
+- No existe una función `init` posterior que pueda front-runearse.
+
+#### `propose_admin(new_admin)` / `accept_admin()`
+
+- Rotación de admin en dos pasos.
+- `propose_admin` requiere firma del admin actual y guarda `PendingAdmin`.
+- `accept_admin` requiere firma del `PendingAdmin`; solo entonces reemplaza al
+  admin y limpia el pendiente.
 
 #### `register_actor(actor, role)`
 
@@ -323,7 +351,9 @@ Reglas:
 
 #### `set_operator(operator, enabled)`
 
-- Auth: admin; al habilitar también debería firmar `operator`.
+- Auth: admin; al habilitar también firma `operator`.
+- Al deshabilitar solo firma admin, para poder revocar una cuenta comprometida
+  o con clave perdida.
 - Controla qué cuentas pueden actualizar estados de botellas.
 
 ### 7.2 Lotes
@@ -342,30 +372,26 @@ Reglas:
 - Auth: winery del lote.
 - Transición `Anchored → Exported`.
 
-#### `recall_batch(batch_id)`
+#### `recall_batch(batch_id, caller)`
 
-- Auth: winery del lote.
+- Auth: `caller`.
+- `caller` debe ser la winery activa del lote o admin para recall de emergencia.
 - Transición a `Recalled`.
 - Las botellas deben mostrar alerta en frontend.
 
 ### 7.3 Eventos
 
-#### `add_event(batch_id, event_hash, kind)`
+#### `add_event(batch_id, event_hash, kind, doc_hash, author)`
 
-Versión mínima compatible con la spec. Si se adopta D7, la forma recomendada es:
-
-```text
-add_event(batch_id, event_hash, kind, documented)
-```
-
-- Auth: winery del lote.
-- `event_hash` no puede ser cero.
-- `kind` debe pertenecer al vocabulario controlado.
-- Falla si el evento ya existe.
-- Nace con:
-  - `level = 1` si es autodeclarado;
-  - `level = 2` solo si el contrato incorpora `documented` y el backend lo usa
-    correctamente para hashes de documentos.
+- Auth: `author`.
+- En MVP `author` debe ser exactamente la winery activa del lote.
+- `event_hash` debe ser `sha256(canonical_event_json)` y no puede ser cero.
+- `kind` es `EventKind` enum; no hay strings libres.
+- `doc_hash` es `Option<BytesN<32>>` y si está presente no puede ser cero.
+- Falla si ya existe un evento con la clave compuesta `(batch_id,event_hash)`.
+- Nace con `level = 2` si `doc_hash.is_some()`; con `level = 1` si no hay
+  documento asociado.
+- Falla para lotes `Recalled`.
 - En MVP, terceros no crean eventos directamente: la bodega crea el evento y el
   tercero lo certifica con `attest`.
 
@@ -374,17 +400,33 @@ add_event(batch_id, event_hash, kind, documented)
 - Auth: actor.
 - Actor debe existir y estar activo.
 - La bodega autora no puede attestarse a sí misma.
-- `Winery` no debería attestar eventos de otras bodegas en MVP.
-- Una sola attestation por actor/evento.
+- La pareja `(EventKind, ActorRole)` debe estar permitida por la matriz exacta
+  de attestations; `Winery` no puede attestar en MVP.
+- Una sola attestation por `(batch_id,event_hash,actor)`.
 - Si el evento está revocado o el lote retirado, falla.
-- El nivel sube pero nunca baja.
+- El nivel sube pero nunca baja por agregar attestations de menor nivel.
+- Devuelve el nivel resultante.
 
-#### `revoke(batch_id, event_hash)`
+#### `revoke(batch_id, event_hash, caller)`
 
-- Auth: winery del lote.
+- Auth: `caller`.
+- `caller` debe ser la winery activa del lote o admin para revocación de
+  emergencia.
 - Marca `event.revoked = true`.
 - No borra el evento: queda como historial.
+- Doble revocación falla.
+- Puede ejecutarse también después de recall como limpieza/auditoría.
 - Las lecturas públicas deben interpretarlo como inválido para verificación vigente.
+
+#### `revoke_attestation(batch_id, event_hash, actor, caller)`
+
+- Auth: `caller`.
+- `caller` debe ser el actor attestante activo o admin.
+- Marca `Attestation.revoked = true` sin borrar historial.
+- Recalcula `event.level` desde el nivel base documental y las attestations no
+  revocadas restantes, por lo que el nivel sí puede bajar al retirar una firma.
+- Está permitida incluso sobre eventos revocados o lotes retirados para poder
+  corregir evidencia histórica.
 
 ### 7.4 Unidades
 
@@ -400,35 +442,54 @@ add_event(batch_id, event_hash, kind, documented)
 
 | Función | Retorno | Comentario |
 | --- | --- | --- |
+| `get_admin()` | `Address` o error | Administrador actual |
+| `get_pending_admin()` | `Option<Address>` o error | Rotación en curso |
 | `get_actor(actor)` | `Actor` o error | Útil para backend/admin |
 | `get_batch(batch_id)` | `Batch` o error | Verificación pública principal |
-| `get_event(event_hash)` | `ChainEvent` o error | Detalle de evento |
-| `get_events(batch_id)` | `Vec<ChainEvent>` | Historial del lote |
-| `get_attestation(event_hash,actor)` | `Attestation` o error | Verificación puntual de firma |
-| `get_unit(code_hash)` | `UnitState` | `Generated` si no existe entrada |
+| `get_event(batch_id,event_hash)` | `ChainEvent` o error | Detalle de evento por clave compuesta |
+| `get_event_count(batch_id)` | `u32` o error | Total de eventos para paginación |
+| `get_events(batch_id,start,limit)` | `Vec<ChainEvent>` | Historial paginado; `limit` se clampa a 25 |
+| `get_attestation(batch_id,event_hash,actor)` | `Attestation` o error | Verificación puntual de firma |
+| `get_unit(code_hash)` | `Option<UnitRecord>` | `None` si nunca se escribió on-chain |
 | `is_operator(operator)` | `bool` | Diagnóstico/backend |
+
+Todas las lecturas son puras: no extienden TTL.
 
 ---
 
 ## 8. Vocabulario de eventos
 
-Valores permitidos, exactos y en minúsculas:
+`EventKind` es un enum on-chain con discriminantes estables `#[repr(u32)]`:
 
-| `kind` | Uso | Cap recomendado |
-| --- | --- | --- |
-| `harvest` | Cosecha/entrega de uva | 3 |
-| `elaboration` | Elaboración/insumos/movimientos | 3 |
-| `aging` | Crianza | 3 |
-| `analysis` | Análisis de laboratorio/INV | 4 |
-| `bottling` | Embotellado | 3 |
-| `export` | VI-1/embarque/exportación | 3 o 4 según decisión final |
-| `import` | Recepción/importador | 3 |
-| `cert` | Certificado/auditoría independiente | 4 |
-| `correction` | Corrección visible de datos | 3 |
+| Valor | Discriminante | Uso |
+| --- | ---: | --- |
+| `Harvest` | 1 | Cosecha/entrega de uva |
+| `Elaboration` | 2 | Elaboración/insumos/movimientos |
+| `Aging` | 3 | Crianza |
+| `Analysis` | 4 | Análisis de laboratorio/INV |
+| `Bottling` | 5 | Embotellado |
+| `Export` | 6 | VI-1/embarque/exportación |
+| `Import` | 7 | Recepción/importador |
+| `Cert` | 8 | Certificado/auditoría independiente |
+| `Correction` | 9 | Corrección visible de datos |
 
-Punto a validar: si `export` debería permitir nivel 4 por intervención de un
-auditor o autoridad. La recomendación conservadora inicial es cap 3, salvo que
-se modele un certificado separado como `cert`.
+Matriz exacta de attestations implementada (`—` significa `UnauthorizedRole`):
+
+| `EventKind` | Farm | Supplier | Lab | Auditor | Importer |
+| --- | --- | --- | --- | --- | --- |
+| `Harvest` | 3 | — | — | 4 | — |
+| `Elaboration` | — | 3 | — | 3 | — |
+| `Aging` | — | 3 | — | 3 | — |
+| `Analysis` | — | — | 4 | 4 | — |
+| `Bottling` | — | 3 | — | 3 | — |
+| `Export` | — | 3 | 4 | 4 | 3 |
+| `Import` | — | — | — | 3 | 3 |
+| `Cert` | — | — | 4 | 4 | — |
+| `Correction` | 3 | 3 | 4 | 4 | 3 |
+
+`Winery` no puede attestar en MVP. Esto refleja la decisión final: `Export` sí
+puede alcanzar nivel 4 cuando una attestation válida proviene de `Lab` o
+`Auditor`; `Supplier`/`Importer` solo aportan nivel 3.
 
 ---
 
@@ -436,77 +497,79 @@ se modele un certificado separado como `cert`.
 
 | Nivel | Significado | Cómo se alcanza |
 | --- | --- | --- |
-| 1 | Autodeclarado | Evento creado por la bodega |
-| 2 | Documentado | Hash de documento asociado; requiere decisión D7 |
-| 3 | Firmado por proveedor/actor de cadena | `attest` de Farm/Supplier/Importer |
-| 4 | Certificado por tercero | `attest` de Lab/Auditor en tipos permitidos |
+| 1 | Autodeclarado | Evento creado por la bodega sin `doc_hash` |
+| 2 | Documentado | Evento creado con `doc_hash = Some(non_zero)` |
+| 3 | Firmado por actor de cadena | `attest` permitido de Farm/Supplier/Importer/Auditor según matriz |
+| 4 | Certificado por tercero | `attest` permitido de Lab/Auditor según matriz |
 
-Reglas propuestas:
+Reglas implementadas:
 
 ```text
-nivel_aporte = min(cap_por_rol, cap_por_tipo_evento)
-event.level = max(event.level, nivel_aporte)
+base = 2 si doc_hash.is_some() si no 1
+nivel_aporte = matriz_exacta(EventKind, ActorRole) o UnauthorizedRole
+event.level = max(event.level, nivel_aporte) al agregar attestations
 ```
 
-Caps por rol:
-
-| Rol | Cap |
-| --- | --- |
-| Farm | 3 |
-| Supplier | 3 |
-| Importer | 3 |
-| Lab | 4 |
-| Auditor | 4 |
-| Winery | no attest en MVP |
+Al revocar una attestation, el contrato recalcula el nivel desde `base` y las
+attestations no revocadas restantes. Por tanto, el nivel es monótono mientras
+solo se agregan firmas, pero puede bajar correctamente cuando una firma válida
+es retirada.
 
 ---
 
 ## 10. Eventos de contrato/indexación
 
-El contrato debería emitir eventos Soroban para indexadores y auditoría:
+El contrato emite eventos Soroban con topic 0 único (`symbol_short!`, máximo 9
+caracteres) y máximo 4 topics:
 
-| Evento lógico | Topics sugeridos | Data mínima |
-| --- | --- | --- |
-| ActorRegistered | `actor` | role |
-| ActorStatusChanged | `actor` | active |
-| OperatorSet | `operator` | enabled |
-| BatchRegistered | `batch_id` | winery, data_hash, merkle_root |
-| EventAdded | `batch_id`, `event_hash` | kind, author |
-| EventAttested | `event_hash`, `actor` | batch_id, level |
-| EventRevoked | `event_hash` | batch_id |
-| BatchExported | `batch_id` | — |
-| BatchRecalled | `batch_id` | — |
-| UnitStateChanged | `code_hash` | state, operator |
+| Evento lógico | Topic 0 | Topics | Data |
+| --- | --- | --- | --- |
+| AdminProposed | `adm_prop` | current_admin, new_admin | `()` |
+| AdminAccepted | `adm_acc` | old_admin, new_admin | `()` |
+| ActorRegistered | `act_reg` | actor | role |
+| ActorStatusChanged | `act_stat` | actor | active |
+| OperatorSet | `op_set` | operator | enabled |
+| BatchRegistered | `bat_reg` | batch_id, winery | `(data_hash, merkle_root)` |
+| BatchExported | `bat_exp` | batch_id | winery |
+| BatchRecalled | `bat_rec` | batch_id | caller |
+| EventAdded | `evt_add` | batch_id, event_hash | `(kind, author, doc_hash, level)` |
+| EventAttested | `evt_att` | batch_id, event_hash, actor | `(role, level)` |
+| EventRevoked | `evt_rev` | batch_id, event_hash | caller |
+| AttestationRevoked | `att_rev` | batch_id, event_hash, actor | `(caller, new_level)` |
+| UnitStateChanged | `unit_st` | code_hash | `(old_state, new_state, operator)` |
 
-Los topics deben ser cortos y estables; cambiarlos rompe indexadores.
+Los topics son parte de la interfaz de indexación: cambiarlos rompe indexadores.
 
 ---
 
 ## 11. Errores previstos
 
-| Error | Motivo |
-| --- | --- |
-| `NotInitialized` | No hay admin/configuración inicial |
-| `ActorAlreadyRegistered` | Alta duplicada de actor |
-| `ActorNotFound` | Actor inexistente |
-| `ActorInactive` | Actor desactivado |
-| `UnauthorizedRole` | Rol incorrecto para la operación |
-| `UnauthorizedOperator` | Cuenta no autorizada para unidades |
-| `BatchAlreadyExists` | Batch duplicado |
-| `BatchNotFound` | Batch inexistente |
-| `EventAlreadyExists` | Evento duplicado |
-| `EventNotFound` | Evento inexistente |
-| `EventBatchMismatch` | Evento no pertenece al batch indicado |
-| `EventRevoked` | Evento ya revocado |
-| `AlreadyAttested` | Mismo actor firma dos veces el mismo evento |
-| `SelfAttestation` | Bodega intenta validar su propio evento |
-| `InvalidEventKind` | Tipo fuera del vocabulario |
-| `InvalidHash` | Hash cero o inválido |
-| `InvalidStateTransition` | Transición prohibida |
-| `BatchRecalled` | Operación no permitida en lote retirado |
-| `TooManyEvents` | Excede límite por lote |
-| `TooManyAttestations` | Excede límite por evento |
-| `AttestationNotFound` | No existe attestation actor/evento |
+| Código | Error | Motivo |
+| ---: | --- | --- |
+| 1 | `NotInitialized` | No hay admin/configuración inicial |
+| 2 | `ActorAlreadyRegistered` | Alta duplicada de actor |
+| 3 | `ActorNotFound` | Actor inexistente |
+| 4 | `ActorInactive` | Actor desactivado |
+| 5 | `UnauthorizedRole` | Rol incorrecto para la operación o matriz `(EventKind,ActorRole)` |
+| 6 | `UnauthorizedOperator` | Cuenta no autorizada para unidades |
+| 7 | `BatchAlreadyExists` | Batch duplicado |
+| 8 | `BatchNotFound` | Batch inexistente |
+| 9 | `EventAlreadyExists` | Evento duplicado en el mismo batch |
+| 10 | `EventNotFound` | Evento inexistente |
+| 11 | `EventBatchMismatch` | Reservado/inalcanzable en MVP por claves compuestas |
+| 12 | `EventRevoked` | Evento ya revocado |
+| 13 | `AlreadyAttested` | Mismo actor firma dos veces el mismo evento |
+| 14 | `SelfAttestation` | Autor intenta validar su propio evento |
+| 15 | `InvalidEventKind` | Reservado/inalcanzable en MVP porque `kind` es enum |
+| 16 | `InvalidHash` | Hash cero o inválido |
+| 17 | `InvalidStateTransition` | Transición prohibida |
+| 18 | `BatchRecalled` | Operación no permitida en lote retirado |
+| 19 | `TooManyEvents` | Excede 256 eventos por lote |
+| 20 | `TooManyAttestations` | Excede 32 attestations por evento |
+| 21 | `AttestationNotFound` | No existe attestation actor/evento |
+| 22 | `UnauthorizedCaller` | Caller no autorizado para recall/revoke |
+| 23 | `NoPendingAdmin` | No hay rotación admin pendiente |
+| 24 | `AttestationRevoked` | La attestation ya fue revocada |
 
 Los códigos de error forman parte de la ABI pública: no renumerarlos en upgrades.
 
@@ -514,18 +577,23 @@ Los códigos de error forman parte de la ABI pública: no renumerarlos en upgrad
 
 ## 12. Límites y TTL
 
-Recomendaciones iniciales:
+Límites implementados:
 
 - 256 eventos por lote;
 - 32 attestations por evento;
-- `kind` corto, máximo 32 caracteres;
+- lecturas paginadas de eventos con máximo 25 por página;
+- `kind` representado como enum, sin strings libres;
 - actores/eventos/lotes/units en persistent storage;
-- admin en instance storage;
-- bump-on-access/write con threshold 30 días y extensión a 120 días.
+- admin/pending admin en instance storage;
+- constructor y escrituras extienden instance y entries persistentes tocadas
+  con threshold de 30 días y extensión objetivo de 120 días;
+- lecturas no extienden TTL.
 
 Importante: Stellar no extiende TTL automáticamente por lectura. El backend debe
 tener un job de mantenimiento que identifique entries activos y extienda TTL o
-los restaure cuando corresponda.
+los restaure cuando corresponda. Antes de mainnet conviene clampear la extensión
+al `max_ttl` efectivo de la red si se desea compatibilidad con sandboxes locales
+de TTL corto.
 
 ---
 
@@ -604,12 +672,16 @@ Estas convenciones deben quedar fijadas antes de implementar backend:
 
 1. `batch_id = sha256(lot_number_normalizado)` o UUID hash; elegir una sola
    convención y documentarla.
-2. `data_hash = sha256(canonical_json)` con claves ordenadas, UTF-8, sin espacios
-   ambiguos y con formato numérico estable.
-3. `event_hash = sha256(canonical_event_json)` o `sha256(pdf)` según tipo.
-4. `code_hash = sha256(código_único_de_botella)`.
-5. Merkle leaves deben tener dominio separado, por ejemplo:
-   `sha256(0x00 || code)` para hojas y `sha256(0x01 || left || right)` para nodos.
+2. `data_hash = sha256(canonical_json)` con claves ordenadas por UTF-16 code
+   units, UTF-8, sin whitespace insignificante y formato numérico finito estable.
+3. `event_hash = sha256(canonical_event_json)`. Si existe un documento/PDF de
+   respaldo, su hash exacto va aparte en `doc_hash`; no se mezclan ambos conceptos.
+4. `code_hash` debe tener una única convención documentada por G2 y ser la misma
+   que el backend usa para `set_unit_state/get_unit` y para vincular el estado
+   con la hoja Merkle correspondiente.
+5. Merkle leaves/nodes deben tener dominio separado:
+   `sha256(0x00 || utf8(code))` para hojas y
+   `sha256(0x01 || left_32bytes || right_32bytes)` para nodos internos.
 6. La raíz Merkle cero significa “sin códigos únicos” solo si así se documenta.
 7. Los PDFs nunca van on-chain; solo su hash.
 8. Los escaneos personales/telemetría nunca van en la sección e-label.
@@ -690,7 +762,8 @@ Aceptación:
 
 - self-attestation rechazada;
 - attest duplicada rechazada;
-- nivel nunca baja;
+- agregar attestations de menor nivel no reduce el nivel;
+- revocar attestations recalcula correctamente el nivel;
 - eventos revocados no aceptan nuevas attestations.
 
 ### Fase 5 — Unidades/anti-clone
@@ -784,18 +857,35 @@ G1 debería considerarse terminado solo cuando:
 
 ---
 
-## 17. Riesgos/pendientes que conviene discutir antes de codear
+## 17. Decisiones resueltas y pendientes posteriores al MVP
 
-1. ¿Nivel 2 va on-chain con `documented: bool` o queda calculado off-chain?
-2. ¿`export` puede llegar a nivel 4 o siempre cap 3?
-3. ¿Los actores pueden crear eventos propios en una versión posterior?
-4. ¿Admin puede revocar en emergencia o solo winery?
-5. ¿Qué pasa si una bodega pierde su clave?
-6. ¿Se necesita upgradeability o el contrato MVP será inmutable?
-7. ¿Cómo se prueba la relación operator-backend sin exponer una sola clave crítica?
-8. ¿Cuál es la política de rotación de operators?
-9. ¿Qué límites reales de eventos/attestations necesita una bodega grande?
-10. ¿Qué información mínima debe emitirse como evento para indexar sin filtrar datos?
+Resueltas en la implementación de testnet:
+
+1. Nivel 2 va on-chain mediante `doc_hash: Option<BytesN<32>>`, no mediante un
+   booleano.
+2. `Export` puede llegar a nivel 4 con attestation de `Lab`/`Auditor`; actores
+   de cadena solo lo llevan a nivel 3.
+3. En MVP solo la winery crea eventos; terceros attestan. Eventos creados por
+   otros actores quedan para una versión posterior.
+4. Admin puede ejecutar recall/revoke de emergencia y revocar attestations.
+5. La pérdida de clave de una bodega se mitiga con recall/revoke de emergencia
+   por admin; no implica transferir la titularidad histórica del lote.
+6. El contrato MVP es inmutable: upgrades de ABI/lógica implican nuevo deploy y
+   nueva configuración backend.
+7. Los estados de botella los escriben operators autorizados o admin; habilitar
+   operator requiere admin+operator y deshabilitar solo admin.
+8. La rotación admin es de dos pasos con `propose_admin`/`accept_admin`.
+9. Los límites MVP son 256 eventos/lote, 32 attestations/evento y páginas de 25.
+10. Los eventos de indexación usan topics cortos únicos y solo hashes/roles/estados.
+
+Pendientes para versiones posteriores/mainnet:
+
+- cancelar explícitamente una rotación admin pendiente;
+- vincular on-chain `set_unit_state` con `batch_id`/Merkle proof si se quiere
+  reducir el blast radius de un operator comprometido;
+- definir si se agrega control de upgrades o se mantiene la política de nuevo deploy;
+- revisar límites reales con datos de bodegas grandes;
+- decidir si eventos de terceros se agregan como autores directos en una V2.
 
 ---
 
