@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Mesa de diseño de VinoTrack: cinco direcciones visuales para la ficha QR pública y el panel de bodega. Datos simulados.">
+<title>VinoTrack · Mesa de diseño</title>
+<link rel="stylesheet" href="galeria.css">
+</head>
+<body data-concepto="surco" data-vista="qr">
+<a class="salto" href="#lienzo">Saltar al contenido</a>
+
+<header class="mesa">
+  <div class="mesa__marca">
+    <h1 class="mesa__titulo">VinoTrack <span class="mesa__titulo-sep" aria-hidden="true">·</span> Mesa de diseño</h1>
+    <p class="mesa__aviso" role="note">Datos simulados · bodega ficticia · sin certificación ni red real</p>
+  </div>
+
+  <div class="mesa__controles">
+    <div class="mesa__grupo" role="group" aria-label="Elige un concepto" id="grupoConceptos"></div>
+    <div class="mesa__grupo mesa__grupo--vistas" role="group" aria-label="Elige la superficie" id="grupoVistas"></div>
+  </div>
+
+  <p class="mesa__nota" id="notaConcepto" aria-live="polite"></p>
+</header>
+
+<main id="lienzo" tabindex="-1" aria-label="Vista previa del concepto elegido"></main>
+
+<footer class="mesa__pie">
+  <p>Galería offline: abre <code>index.html</code> directamente o sírvela con un servidor estático. Los enlaces <code>#surco-qr</code>…<code>#espectro-panel</code> guardan la combinación elegida. Finca del Viento es una bodega ficticia.</p>
+</footer>
+
+<noscript>
+  <p class="mesa__noscript">Esta mesa de diseño necesita JavaScript para dibujar las cinco propuestas. Actívalo y recarga la página.</p>
+</noscript>
+
+<script src="galeria.js"></script>
+</body>
+</html>
