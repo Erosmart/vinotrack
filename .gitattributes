@@ -1,0 +1,3 @@
+# los scripts shell del contenedor deben conservar LF siempre —
+# un checkout CRLF en Windows rompería el entrypoint en Linux
+*.sh text eol=lf

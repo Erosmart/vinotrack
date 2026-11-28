@@ -115,7 +115,7 @@ El `Dockerfile` construye web y API en etapas separadas. La imagen final corre c
 ### Despliegue en Railway (paso a paso)
 
 1. **Crear el servicio** desde el repo (Railway detecta el `Dockerfile` raíz automáticamente). No hace falta `railway.toml`.
-2. **Volumen persistente**: agregar un Volume montado en `/data`. Sin volumen, SQLite vive en el filesystem efímero del contenedor y **cada redeploy borra bodegas, lotes y seriales**.
+2. **Volumen persistente**: agregar un Volume montado en `/data`. Sin volumen, SQLite vive en el filesystem efímero del contenedor y **cada redeploy borra bodegas, lotes y seriales**. Los volúmenes de Railway se montan con dueño root (limitación de plataforma, no configurable): el `docker-entrypoint.sh` arranca como root solo para ceder `/data` al usuario `node` y baja privilegios antes de levantar la app — no hace falta `RAILWAY_RUN_UID` ni configuración extra.
 3. **Variables de entorno** (en la pestaña Variables del servicio):
 
    | Variable | Valor | Para qué |
