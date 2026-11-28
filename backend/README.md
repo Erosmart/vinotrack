@@ -82,6 +82,10 @@ Segunda superficie, multi-tenant, en el mismo proceso:
   `RATE_LIMIT_LOGIN|REGISTER|SCAN|PUBLIC_READ|RECEIPT`
   (defaults 10/5/30/120/30 por minuto). Los GET públicos de botella
   están limitados porque servir la prueba Merkle cuesta CPU.
+  La IP del rate limit sale del socket directo salvo `TRUST_PROXY_HOPS`
+  (el Dockerfile la fija en 1): detrás de UN proxy TLS como Railway,
+  Express toma la entrada XFF que el edge escribe con la IP real del
+  cliente — nunca `true`, que permitiría evadir límites inyectando XFF.
 - `requireSession` → `res.locals.wineryId`; TODA consulta privada va por
   `winery_id` y lo ajeno responde **404** (también ids hijos).
 - Roles `admin`/`operator`: el primer operador de cada bodega es admin.

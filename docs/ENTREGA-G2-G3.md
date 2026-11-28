@@ -83,4 +83,22 @@ Importante: el `batchId` del handoff y del contrato es **SHA-256 simple del id d
 
 El `Dockerfile` construye web y API en etapas separadas. La imagen final corre como usuario `node`, con misma procedencia para SPA y `/api`, y SQLite en `/data`. Un solo proceso escritor y **volumen persistente**; no usar un filesystem efímero o múltiples réplicas desconectadas. Las variables de registro y acceso van en secretos del entorno, nunca en `VITE_*`. El proxy de la plataforma termina TLS y publica el dominio configurado en `PUBLIC_BASE_URL`; solo el proxy debe llegar al puerto privado de la API.
 
+### Despliegue en Railway (paso a paso)
+
+1. **Crear el servicio** desde el repo (Railway detecta el `Dockerfile` raíz automáticamente). No hace falta `railway.toml`.
+2. **Volumen persistente**: agregar un Volume montado en `/data`. Sin volumen, SQLite vive en el filesystem efímero del contenedor y **cada redeploy borra bodegas, lotes y seriales**.
+3. **Variables de entorno** (en la pestaña Variables del servicio):
+
+   | Variable | Valor | Para qué |
+   |---|---|---|
+   | `PUBLIC_BASE_URL` | `https://<tu-dominio>.up.railway.app` (o el dominio propio, con https) | Obligatoria: sin https el proceso no arranca con `HOST=0.0.0.0`. También firma la cookie `Secure`, valida el origen de las escrituras y es el dominio que va impreso en los QR. |
+   | `REGISTRATION_KEY` | secreto largo aleatorio (32+ caracteres) | Exigida para dar de alta la primera bodega. Sin ella el registro queda deshabilitado — que es el estado correcto cuando ya no se incorporan bodegas. |
+
+   `PORT` la inyecta Railway y la app la respeta; `HOST`, `TRUST_PROXY_HOPS=1`, `DATABASE_PATH` y `WEB_DIST` ya vienen en la imagen. `TRUST_PROXY_HOPS=1` hace que los rate limits por IP usen la IP real del cliente que el edge escribe en `X-Forwarded-For` — sin eso todo el tráfico compartiría el bucket del proxy.
+4. **Dominio**: en Settings → Networking generar el dominio público (o conectar uno propio) y copiar ese valor exacto en `PUBLIC_BASE_URL`. Redeploy tras cambiarla.
+5. **Alta de la primera bodega**: entrar a `https://<dominio>/bodega`, registrarse con email, contraseña y la `REGISTRATION_KEY`. El primer operador de cada bodega es `admin` y desde ahí crea operadores (rol `operator`). La sesión es una cookie `vt_session` HttpOnly `SameSite=Strict` `Secure` de 8 h — no hay nada más que configurar para los inicios de sesión.
+6. **Cerrar el registro** cuando no se incorporen más bodegas: borrar `REGISTRATION_KEY` (o dejarla sin publicar); el endpoint responde "registro deshabilitado".
+
+Verificación posterior al deploy: `/health` responde `{"ok":true}`; `/api/mode` responde `{"mode":"app"}`; registrar una bodega y cerrar sesión/reingresar; abrir la ficha pública de una botella desde un teléfono sin Wi-Fi de desarrollo.
+
 No apuntar QRs impresos a `localhost`. Antes de distribuirlos, comprobar en un teléfono sin Wi-Fi de desarrollo que la URL HTTPS abre la ficha sin sesión y corresponde al lote correcto. Ensayar reinicio con el mismo volumen, probar ingreso y cierre de sesión y mantener una copia de seguridad fuera del volumen. Build local, pipeline definido y despliegue público son tres hitos distintos.

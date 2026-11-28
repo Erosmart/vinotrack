@@ -46,7 +46,15 @@ function modeConfig() {
 export async function createApp() {
   const { demo, appMode, prod, securePublic } = modeConfig();
   const app = express();
-  app.set("trust proxy", false); // req.ip = socket directo
+  // Confianza en proxy: 0 = req.ip es el socket directo (local/desarrollo).
+  // En PaaS detrás de UN proxy TLS (Railway, Fly, Render) TRUST_PROXY_HOPS=1:
+  // req.ip pasa a ser la entrada XFF que el edge escribió con la IP real del
+  // cliente. Sin esto TODO el tráfico comparte la IP del proxy y los rate
+  // limits por IP se convierten en un bucket global — cualquier usuario
+  // activo tiraría la verificación pública para todos. Nunca usar `true`:
+  // el cliente podría inyectar XFF a la izquierda y evadir los límites.
+  const trustHops = Math.max(0, Math.min(5, Number(process.env.TRUST_PROXY_HOPS ?? 0) || 0));
+  app.set("trust proxy", trustHops);
   app.use(express.json({ limit: "5mb" }));
 
   // Cabeceras conservadoras para TODA la API: nada de caché compartida
