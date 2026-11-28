@@ -1,6 +1,6 @@
 use soroban_sdk::contracterror;
 
-/// Typed contract errors (blueprint §11).
+/// Typed contract errors (blueprint §11 + G1 review remediation).
 /// Numeric codes are part of the public ABI and must not be renumbered.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -27,4 +27,7 @@ pub enum ContractError {
     TooManyEvents = 19,
     TooManyAttestations = 20,
     AttestationNotFound = 21,
+    UnauthorizedCaller = 22,
+    NoPendingAdmin = 23,
+    AttestationRevoked = 24,
 }

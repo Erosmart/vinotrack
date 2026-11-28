@@ -1,5 +1,5 @@
 #![no_std]
-//! Vinotrack `batch_registry` Soroban contract (spec técnica §3–§4, G1 blueprint).
+//! Vinotrack `batch_registry` Soroban contract (G1 immutable MVP).
 //! On-chain storage is restricted to actor roles, hashes, Merkle roots, lifecycle
 //! states, verification levels, and attestations. Commercial and personal data
 //! never go on-chain.
@@ -9,15 +9,17 @@ mod events;
 mod storage;
 mod types;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
+use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, Vec};
 
 pub use errors::ContractError;
 pub use storage::{LEDGERS_PER_DAY, TTL_EXTEND_TO_LEDGERS, TTL_THRESHOLD_LEDGERS};
-pub use types::{Actor, ActorRole, Attestation, Batch, BatchState, ChainEvent, DataKey, UnitState};
+pub use types::{
+    Actor, ActorRole, Attestation, Batch, BatchState, ChainEvent, EventKind, UnitRecord, UnitState,
+};
 
 pub const MAX_EVENTS_PER_BATCH: u32 = 256;
 pub const MAX_ATTESTATIONS_PER_EVENT: u32 = 32;
-const MAX_EVENT_KIND_LEN: usize = 32;
+pub const MAX_PAGE_SIZE: u32 = 25;
 
 #[contract]
 pub struct BatchRegistry;
@@ -28,6 +30,32 @@ impl BatchRegistry {
     pub fn __constructor(env: Env, admin: Address) {
         admin.require_auth();
         storage::set_admin(&env, &admin);
+    }
+
+    /// Initiates a two-step admin transfer by recording a pending admin.
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), ContractError> {
+        let admin = storage::get_admin(&env)?;
+        admin.require_auth();
+
+        if new_admin == admin {
+            return Err(ContractError::InvalidStateTransition);
+        }
+
+        storage::set_pending_admin(&env, &new_admin);
+        events::admin_proposed(&env, &admin, &new_admin);
+        Ok(())
+    }
+
+    /// Completes a two-step admin transfer. Must be authorized by the pending admin.
+    pub fn accept_admin(env: Env) -> Result<(), ContractError> {
+        let old_admin = storage::get_admin(&env)?;
+        let pending = storage::get_pending_admin(&env).ok_or(ContractError::NoPendingAdmin)?;
+        pending.require_auth();
+
+        storage::set_admin(&env, &pending);
+        storage::clear_pending_admin(&env);
+        events::admin_accepted(&env, &old_admin, &pending);
+        Ok(())
     }
 
     /// Registers a new actor with a verified role.
@@ -87,11 +115,12 @@ impl BatchRegistry {
         winery: Address,
     ) -> Result<(), ContractError> {
         winery.require_auth();
-        require_active_winery(&env, &winery)?;
 
         if is_zero_hash(&batch_id) || is_zero_hash(&data_hash) {
             return Err(ContractError::InvalidHash);
         }
+
+        require_active_winery(&env, &winery)?;
 
         if storage::has_batch(&env, &batch_id) {
             return Err(ContractError::BatchAlreadyExists);
@@ -106,6 +135,7 @@ impl BatchRegistry {
             anchored_at: env.ledger().timestamp(),
         };
         storage::set_batch(&env, &batch);
+        storage::touch_actor(&env, &winery);
         events::batch_registered(&env, &batch_id, &winery, &data_hash, &merkle_root);
         Ok(())
     }
@@ -116,59 +146,84 @@ impl BatchRegistry {
         batch.winery.require_auth();
         require_active_winery(&env, &batch.winery)?;
 
-        if batch.state != BatchState::Anchored {
-            return Err(ContractError::InvalidStateTransition);
+        match batch.state {
+            BatchState::Anchored => {
+                batch.state = BatchState::Exported;
+                storage::set_batch(&env, &batch);
+                storage::touch_actor(&env, &batch.winery);
+                events::batch_exported(&env, &batch_id, &batch.winery);
+                Ok(())
+            }
+            BatchState::Recalled => Err(ContractError::BatchRecalled),
+            BatchState::Exported => Err(ContractError::InvalidStateTransition),
         }
-
-        batch.state = BatchState::Exported;
-        storage::set_batch(&env, &batch);
-        events::batch_exported(&env, &batch_id);
-        Ok(())
     }
 
     /// Recalls an anchored or exported batch (`Anchored | Exported -> Recalled`).
-    /// `Recalled` is terminal.
-    pub fn recall_batch(env: Env, batch_id: BytesN<32>) -> Result<(), ContractError> {
+    /// Callable by the active batch winery or by admin (emergency recall).
+    pub fn recall_batch(
+        env: Env,
+        batch_id: BytesN<32>,
+        caller: Address,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+
+        let admin = storage::get_admin(&env)?;
         let mut batch = storage::get_batch(&env, &batch_id)?;
-        batch.winery.require_auth();
-        require_active_winery(&env, &batch.winery)?;
+
+        if caller != admin {
+            if caller != batch.winery {
+                return Err(ContractError::UnauthorizedCaller);
+            }
+            require_active_winery(&env, &caller)?;
+        }
 
         match batch.state {
             BatchState::Anchored | BatchState::Exported => {
                 batch.state = BatchState::Recalled;
                 storage::set_batch(&env, &batch);
-                events::batch_recalled(&env, &batch_id);
+                storage::touch_actor(&env, &caller);
+                events::batch_recalled(&env, &batch_id, &caller);
                 Ok(())
             }
-            _ => Err(ContractError::InvalidStateTransition),
+            BatchState::Recalled => Err(ContractError::BatchRecalled),
         }
     }
 
-    /// Adds a supply-chain event to a non-recalled batch.
-    /// Initial verification level is 2 when `documented` is true, otherwise 1.
+    /// Adds a supply-chain event to an anchored or exported batch.
+    /// `event_hash` is `sha256(canonical_event_json)` and must be non-zero.
+    /// `doc_hash`: `Some(h)` (non-zero) initializes level 2; `None` initializes level 1.
+    /// In this MVP, `author` must equal `batch.winery` and be an active `Winery`.
     pub fn add_event(
         env: Env,
         batch_id: BytesN<32>,
         event_hash: BytesN<32>,
-        kind: String,
-        documented: bool,
+        kind: EventKind,
+        doc_hash: Option<BytesN<32>>,
+        author: Address,
     ) -> Result<(), ContractError> {
+        author.require_auth();
+
+        if is_zero_hash(&event_hash) {
+            return Err(ContractError::InvalidHash);
+        }
+        if let Some(ref doc) = doc_hash {
+            if is_zero_hash(doc) {
+                return Err(ContractError::InvalidHash);
+            }
+        }
+
         let batch = storage::get_batch(&env, &batch_id)?;
-        batch.winery.require_auth();
-        require_active_winery(&env, &batch.winery)?;
+        if author != batch.winery {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        require_active_winery(&env, &author)?;
 
         if batch.state == BatchState::Recalled {
             return Err(ContractError::BatchRecalled);
         }
 
-        if is_zero_hash(&event_hash) {
-            return Err(ContractError::InvalidHash);
-        }
-
-        // Validate controlled event kind vocabulary.
-        let _cap = event_kind_cap(&kind)?;
-
-        if storage::has_event(&env, &event_hash) {
+        if storage::has_event(&env, &batch_id, &event_hash) {
             return Err(ContractError::EventAlreadyExists);
         }
 
@@ -177,12 +232,13 @@ impl BatchRegistry {
             return Err(ContractError::TooManyEvents);
         }
 
-        let level = if documented { 2 } else { 1 };
+        let level = if doc_hash.is_some() { 2 } else { 1 };
         let event = ChainEvent {
             event_hash: event_hash.clone(),
             batch_id: batch_id.clone(),
-            kind: kind.clone(),
-            author: batch.winery.clone(),
+            kind,
+            doc_hash: doc_hash.clone(),
+            author: author.clone(),
             timestamp: env.ledger().timestamp(),
             level,
             revoked: false,
@@ -192,7 +248,17 @@ impl BatchRegistry {
         hashes.push_back(event_hash.clone());
         storage::set_event(&env, &event);
         storage::set_batch_event_hashes(&env, &batch_id, &hashes);
-        events::event_added(&env, &batch_id, &event_hash, &kind, &batch.winery, level);
+        storage::touch_batch(&env, &batch_id);
+        storage::touch_actor(&env, &author);
+        events::event_added(
+            &env,
+            &batch_id,
+            &event_hash,
+            kind,
+            &author,
+            &doc_hash,
+            level,
+        );
         Ok(())
     }
 
@@ -215,10 +281,7 @@ impl BatchRegistry {
             return Err(ContractError::BatchRecalled);
         }
 
-        let mut event = storage::get_event(&env, &event_hash)?;
-        if event.batch_id != batch_id {
-            return Err(ContractError::EventBatchMismatch);
-        }
+        let mut event = storage::get_event(&env, &batch_id, &event_hash)?;
         if event.revoked {
             return Err(ContractError::EventRevoked);
         }
@@ -226,62 +289,129 @@ impl BatchRegistry {
             return Err(ContractError::SelfAttestation);
         }
 
-        let role_cap = match actor_record.role {
-            ActorRole::Farm | ActorRole::Supplier | ActorRole::Importer => 3,
-            ActorRole::Lab | ActorRole::Auditor => 4,
-            ActorRole::Winery => return Err(ContractError::UnauthorizedRole),
-        };
+        let contribution = attestation_level(event.kind, actor_record.role)?;
 
-        if storage::has_attestation(&env, &event_hash, &actor) {
+        if storage::has_attestation(&env, &batch_id, &event_hash, &actor) {
             return Err(ContractError::AlreadyAttested);
         }
         if event.attestors.len() >= MAX_ATTESTATIONS_PER_EVENT {
             return Err(ContractError::TooManyAttestations);
         }
 
-        let kind_cap = event_kind_cap(&event.kind)?;
-        let contribution = role_cap.min(kind_cap);
         if contribution > event.level {
             event.level = contribution;
         }
         event.attestors.push_back(actor.clone());
 
         let attestation = Attestation {
+            batch_id: batch_id.clone(),
             event_hash: event_hash.clone(),
             actor: actor.clone(),
             role: actor_record.role,
             level: contribution,
             timestamp: env.ledger().timestamp(),
+            revoked: false,
         };
 
         storage::set_event(&env, &event);
         storage::set_attestation(&env, &attestation);
-        events::event_attested(&env, &event_hash, &actor, &batch_id, event.level);
+        storage::touch_actor(&env, &actor);
+        storage::touch_batch(&env, &batch_id);
+        storage::touch_batch_events(&env, &batch_id);
+        events::event_attested(
+            &env,
+            &batch_id,
+            &event_hash,
+            &actor,
+            actor_record.role,
+            event.level,
+        );
         Ok(event.level)
     }
 
     /// Revokes an event without deleting its history. Double revocation fails.
+    /// Callable by the active batch winery or by admin (emergency revoke).
     pub fn revoke(
         env: Env,
         batch_id: BytesN<32>,
         event_hash: BytesN<32>,
+        caller: Address,
     ) -> Result<(), ContractError> {
-        let batch = storage::get_batch(&env, &batch_id)?;
-        batch.winery.require_auth();
-        require_active_winery(&env, &batch.winery)?;
+        caller.require_auth();
 
-        let mut event = storage::get_event(&env, &event_hash)?;
-        if event.batch_id != batch_id {
-            return Err(ContractError::EventBatchMismatch);
+        let admin = storage::get_admin(&env)?;
+        let batch = storage::get_batch(&env, &batch_id)?;
+
+        if caller != admin {
+            if caller != batch.winery {
+                return Err(ContractError::UnauthorizedCaller);
+            }
+            require_active_winery(&env, &caller)?;
         }
+
+        let mut event = storage::get_event(&env, &batch_id, &event_hash)?;
         if event.revoked {
             return Err(ContractError::EventRevoked);
         }
 
         event.revoked = true;
         storage::set_event(&env, &event);
-        events::event_revoked(&env, &event_hash, &batch_id);
+        storage::touch_actor(&env, &caller);
+        storage::touch_batch(&env, &batch_id);
+        storage::touch_batch_events(&env, &batch_id);
+        events::event_revoked(&env, &batch_id, &event_hash, &caller);
         Ok(())
+    }
+
+    /// Revokes an existing attestation and recomputes the event's verification level
+    /// from its base level (`2` if `doc_hash.is_some()`, else `1`) and all remaining
+    /// non-revoked attestations. Allowed even on revoked events or recalled batches.
+    pub fn revoke_attestation(
+        env: Env,
+        batch_id: BytesN<32>,
+        event_hash: BytesN<32>,
+        actor: Address,
+        caller: Address,
+    ) -> Result<u32, ContractError> {
+        caller.require_auth();
+
+        let admin = storage::get_admin(&env)?;
+        if caller != admin {
+            if caller != actor {
+                return Err(ContractError::UnauthorizedCaller);
+            }
+            let actor_record = storage::get_actor(&env, &actor)?;
+            if !actor_record.active {
+                return Err(ContractError::ActorInactive);
+            }
+        }
+
+        let _batch = storage::get_batch(&env, &batch_id)?;
+        let mut event = storage::get_event(&env, &batch_id, &event_hash)?;
+        let mut attestation = storage::get_attestation(&env, &batch_id, &event_hash, &actor)?;
+        if attestation.revoked {
+            return Err(ContractError::AttestationRevoked);
+        }
+
+        attestation.revoked = true;
+        storage::set_attestation(&env, &attestation);
+
+        let mut recomputed = if event.doc_hash.is_some() { 2u32 } else { 1u32 };
+        for attestor in event.attestors.iter() {
+            if let Ok(att) = storage::get_attestation(&env, &batch_id, &event_hash, &attestor) {
+                if !att.revoked && att.level > recomputed {
+                    recomputed = att.level;
+                }
+            }
+        }
+        event.level = recomputed;
+
+        storage::set_event(&env, &event);
+        storage::touch_actor(&env, &actor);
+        storage::touch_batch(&env, &batch_id);
+        storage::touch_batch_events(&env, &batch_id);
+        events::attestation_revoked(&env, &batch_id, &event_hash, &actor, &caller, event.level);
+        Ok(event.level)
     }
 
     /// Updates a serialized bottle code's anti-clone state according to the unit state machine.
@@ -302,19 +432,32 @@ impl BatchRegistry {
             return Err(ContractError::InvalidHash);
         }
 
-        let current_state = storage::get_unit(&env, &code_hash);
-        if !is_valid_unit_transition(current_state, new_state) {
+        let old_state = storage::get_unit(&env, &code_hash).map(|r| r.state);
+        if !is_valid_unit_transition(old_state, new_state) {
             return Err(ContractError::InvalidStateTransition);
         }
 
-        storage::set_unit(&env, &code_hash, new_state);
-        events::unit_state_changed(&env, &code_hash, new_state, &operator);
+        let record = UnitRecord {
+            state: new_state,
+            updated_at: env.ledger().timestamp(),
+        };
+        storage::set_unit(&env, &code_hash, &record);
+        if operator != admin {
+            storage::touch_operator(&env, &operator);
+        }
+        events::unit_state_changed(&env, &code_hash, old_state, new_state, &operator);
         Ok(())
     }
 
     /// Returns the contract admin address.
     pub fn get_admin(env: Env) -> Result<Address, ContractError> {
         storage::get_admin(&env)
+    }
+
+    /// Returns the pending admin address, if a transfer is in progress.
+    pub fn get_pending_admin(env: Env) -> Result<Option<Address>, ContractError> {
+        let _ = storage::get_admin(&env)?;
+        Ok(storage::get_pending_admin(&env))
     }
 
     /// Returns a registered actor's record.
@@ -327,34 +470,65 @@ impl BatchRegistry {
         storage::get_batch(&env, &batch_id)
     }
 
-    /// Returns a single event by hash.
-    pub fn get_event(env: Env, event_hash: BytesN<32>) -> Result<ChainEvent, ContractError> {
-        storage::get_event(&env, &event_hash)
+    /// Returns a single event scoped by `(batch_id, event_hash)`.
+    pub fn get_event(
+        env: Env,
+        batch_id: BytesN<32>,
+        event_hash: BytesN<32>,
+    ) -> Result<ChainEvent, ContractError> {
+        storage::get_event(&env, &batch_id, &event_hash)
     }
 
-    /// Returns all events recorded for a batch in insertion order.
-    pub fn get_events(env: Env, batch_id: BytesN<32>) -> Result<Vec<ChainEvent>, ContractError> {
+    /// Returns the total number of events recorded for a batch.
+    pub fn get_event_count(env: Env, batch_id: BytesN<32>) -> Result<u32, ContractError> {
+        let _batch = storage::get_batch(&env, &batch_id)?;
+        Ok(storage::get_batch_event_hashes(&env, &batch_id).len())
+    }
+
+    /// Returns a paginated slice of events for a batch in insertion order.
+    /// `limit` is clamped to `MAX_PAGE_SIZE` (25). Out-of-range `start` returns an empty `Vec`.
+    pub fn get_events(
+        env: Env,
+        batch_id: BytesN<32>,
+        start: u32,
+        limit: u32,
+    ) -> Result<Vec<ChainEvent>, ContractError> {
         let _batch = storage::get_batch(&env, &batch_id)?;
         let hashes = storage::get_batch_event_hashes(&env, &batch_id);
+        let total = hashes.len();
+        let capped_limit = limit.min(MAX_PAGE_SIZE);
+
         let mut result = Vec::new(&env);
-        for hash in hashes.iter() {
-            result.push_back(storage::get_event(&env, &hash)?);
+        if start >= total || capped_limit == 0 {
+            return Ok(result);
+        }
+
+        let end = start.saturating_add(capped_limit).min(total);
+        for i in start..end {
+            if let Some(hash) = hashes.get(i) {
+                result.push_back(storage::get_event(&env, &batch_id, &hash)?);
+            }
         }
         Ok(result)
     }
 
-    /// Returns a specific actor's attestation for an event.
+    /// Returns a specific actor's attestation scoped by `(batch_id, event_hash, actor)`.
     pub fn get_attestation(
         env: Env,
+        batch_id: BytesN<32>,
         event_hash: BytesN<32>,
         actor: Address,
     ) -> Result<Attestation, ContractError> {
-        storage::get_attestation(&env, &event_hash, &actor)
+        storage::get_attestation(&env, &batch_id, &event_hash, &actor)
     }
 
-    /// Returns a bottle unit's state, defaulting to `UnitState::Generated` when unset.
-    pub fn get_unit(env: Env, code_hash: BytesN<32>) -> UnitState {
-        storage::get_unit(&env, &code_hash)
+    /// Returns a bottle unit's on-chain record, or `Ok(None)` if never written on-chain.
+    /// Rejects an all-zero `code_hash` with `InvalidHash`.
+    pub fn get_unit(env: Env, code_hash: BytesN<32>) -> Result<Option<UnitRecord>, ContractError> {
+        if is_zero_hash(&code_hash) {
+            return Err(ContractError::InvalidHash);
+        }
+        Ok(storage::get_unit(&env, &code_hash))
     }
 
     /// Returns whether an address is currently an enabled unit-state operator.
@@ -378,36 +552,41 @@ fn require_active_winery(env: &Env, winery: &Address) -> Result<(), ContractErro
     Ok(())
 }
 
-fn event_kind_cap(kind: &String) -> Result<u32, ContractError> {
-    let len = kind.len() as usize;
-    if len == 0 || len > MAX_EVENT_KIND_LEN {
-        return Err(ContractError::InvalidEventKind);
-    }
-    let mut buf = [0u8; MAX_EVENT_KIND_LEN];
-    kind.copy_into_slice(&mut buf[..len]);
-    match &buf[..len] {
-        b"analysis" | b"cert" => Ok(4),
-        b"harvest" | b"elaboration" | b"aging" | b"bottling" | b"export" | b"import"
-        | b"correction" => Ok(3),
-        _ => Err(ContractError::InvalidEventKind),
+fn attestation_level(kind: EventKind, role: ActorRole) -> Result<u32, ContractError> {
+    match (kind, role) {
+        (EventKind::Harvest, ActorRole::Farm) => Ok(3),
+        (EventKind::Harvest, ActorRole::Auditor) => Ok(4),
+        (EventKind::Elaboration, ActorRole::Supplier | ActorRole::Auditor) => Ok(3),
+        (EventKind::Aging, ActorRole::Supplier | ActorRole::Auditor) => Ok(3),
+        (EventKind::Analysis, ActorRole::Lab | ActorRole::Auditor) => Ok(4),
+        (EventKind::Bottling, ActorRole::Supplier | ActorRole::Auditor) => Ok(3),
+        (EventKind::Export, ActorRole::Supplier | ActorRole::Importer) => Ok(3),
+        (EventKind::Export, ActorRole::Lab | ActorRole::Auditor) => Ok(4),
+        (EventKind::Import, ActorRole::Importer | ActorRole::Auditor) => Ok(3),
+        (EventKind::Cert, ActorRole::Lab | ActorRole::Auditor) => Ok(4),
+        (EventKind::Correction, ActorRole::Farm | ActorRole::Supplier | ActorRole::Importer) => {
+            Ok(3)
+        }
+        (EventKind::Correction, ActorRole::Lab | ActorRole::Auditor) => Ok(4),
+        _ => Err(ContractError::UnauthorizedRole),
     }
 }
 
-fn is_valid_unit_transition(from: UnitState, to: UnitState) -> bool {
+fn is_valid_unit_transition(from: Option<UnitState>, to: UnitState) -> bool {
     matches!(
         (from, to),
-        (UnitState::Generated, UnitState::Active | UnitState::Voided)
+        (None, _)
             | (
-                UnitState::Active,
-                UnitState::Scanned | UnitState::Opened | UnitState::Suspicious | UnitState::Voided
+                Some(UnitState::Active),
+                UnitState::Scanned | UnitState::Opened | UnitState::Voided | UnitState::Suspicious
             )
             | (
-                UnitState::Scanned,
-                UnitState::Opened | UnitState::Suspicious
+                Some(UnitState::Scanned),
+                UnitState::Opened | UnitState::Voided | UnitState::Suspicious
             )
             | (
-                UnitState::Suspicious,
-                UnitState::Active | UnitState::Opened | UnitState::Voided
+                Some(UnitState::Suspicious),
+                UnitState::Active | UnitState::Scanned | UnitState::Opened | UnitState::Voided
             )
     )
 }

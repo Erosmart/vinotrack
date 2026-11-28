@@ -1,44 +1,58 @@
-use soroban_sdk::{contracttype, Address, BytesN, String, Vec};
+use soroban_sdk::{contracttype, Address, BytesN, Vec};
 
-/// Verified actor roles in the traceability chain (spec §4, blueprint §5.1).
+/// Verified actor roles in the traceability chain.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub enum ActorRole {
-    Winery,
-    Farm,
-    Supplier,
-    Lab,
-    Auditor,
-    Importer,
+    Winery = 1,
+    Farm = 2,
+    Supplier = 3,
+    Lab = 4,
+    Auditor = 5,
+    Importer = 6,
 }
 
-/// Bottling batch lifecycle states (spec §3, blueprint §5.1).
-///
-/// `Draft`, `Bottling`, and `Closed` are off-chain/pre-anchor backend states
-/// retained for §3 ABI parity and cannot be assigned via public on-chain
-/// transitions. On-chain batches start at `Anchored`.
+/// On-chain bottling batch lifecycle states.
+/// Pre-anchor states (`Draft`, `Bottling`, `Closed`) live exclusively off-chain.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub enum BatchState {
-    Draft,
-    Bottling,
-    Closed,
-    Anchored,
-    Exported,
-    Recalled,
+    Anchored = 1,
+    Exported = 2,
+    Recalled = 3,
 }
 
-/// Anti-clone state for an individual bottle/unit code (spec §3, blueprint §5.1).
+/// On-chain anti-clone states for an individual serialized bottle/unit code.
+/// Absence of a `UnitRecord` (`None`) represents a pre-on-chain / Merkle-active
+/// code whose authenticity is verified against the batch's `merkle_root`.
 /// `Opened` and `Voided` are terminal.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub enum UnitState {
-    Generated,
-    Active,
-    Scanned,
-    Opened,
-    Voided,
-    Suspicious,
+    Active = 1,
+    Scanned = 2,
+    Opened = 3,
+    Voided = 4,
+    Suspicious = 5,
+}
+
+/// Controlled on-chain supply-chain event kinds.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum EventKind {
+    Harvest = 1,
+    Elaboration = 2,
+    Aging = 3,
+    Analysis = 4,
+    Bottling = 5,
+    Export = 6,
+    Import = 7,
+    Cert = 8,
+    Correction = 9,
 }
 
 /// Registered actor metadata (no commercial or personal data).
@@ -70,7 +84,8 @@ pub struct Batch {
 pub struct ChainEvent {
     pub event_hash: BytesN<32>,
     pub batch_id: BytesN<32>,
-    pub kind: String,
+    pub kind: EventKind,
+    pub doc_hash: Option<BytesN<32>>,
     pub author: Address,
     pub timestamp: u64,
     pub level: u32,
@@ -82,24 +97,37 @@ pub struct ChainEvent {
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attestation {
+    pub batch_id: BytesN<32>,
     pub event_hash: BytesN<32>,
     pub actor: Address,
     pub role: ActorRole,
     pub level: u32,
     pub timestamp: u64,
+    pub revoked: bool,
 }
 
-/// Contract storage keys (blueprint §5.3).
-/// `Admin` lives in instance storage; all other keys live in persistent storage.
+/// On-chain anti-clone unit record with last-update ledger timestamp.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DataKey {
+pub struct UnitRecord {
+    pub state: UnitState,
+    pub updated_at: u64,
+}
+
+/// Internal contract storage keys.
+/// `Admin` and `PendingAdmin` live in instance storage; all other keys live in
+/// persistent storage. Kept `pub(crate)` so storage keys are not exported in
+/// the public contract spec.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DataKey {
     Admin,
+    PendingAdmin,
     Actor(Address),
     Operator(Address),
     Batch(BytesN<32>),
     BatchEvents(BytesN<32>),
-    Event(BytesN<32>),
-    Attestation(BytesN<32>, Address),
+    Event(BytesN<32>, BytesN<32>),
+    Attestation(BytesN<32>, BytesN<32>, Address),
     Unit(BytesN<32>),
 }
