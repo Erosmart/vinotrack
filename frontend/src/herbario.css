@@ -1667,3 +1667,63 @@ a.chain-badge--confirmed:hover{background:rgba(67,85,64,.22);border-color:#2e5a3
 .scanner-modal__cerrar{margin-top:.4rem}
 
 @media(max-width:640px){.panel__source-row{flex-direction:column;align-items:stretch}.panel__source-row input{width:100%}}
+
+/* ---- Tutoriales en video (sección explicativa) ---- */
+.tutoriales {
+  margin-top: 2.4rem;
+  padding-top: 1.6rem;
+  border-top: 1px solid rgba(48, 39, 31, 0.18);
+}
+.tutoriales__kicker {
+  font-size: 0.72rem;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #653245;
+  margin: 0 0 0.2rem;
+}
+.tutoriales h2 {
+  margin: 0 0 1.1rem;
+  font-weight: 600;
+  font-size: 1.55rem;
+  letter-spacing: -0.01em;
+}
+.tutoriales__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 1.4rem;
+}
+.tutoriales__item {
+  margin: 0;
+  background: #fbf7ec;
+  border: 1px solid rgba(48, 39, 31, 0.16);
+  padding: 0.65rem;
+  box-shadow: 0 10px 28px rgba(24, 18, 14, 0.10);
+}
+.tutoriales__video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #1d1713;
+  border: 1px solid rgba(48, 39, 31, 0.16);
+}
+.tutoriales__item figcaption {
+  padding: 0.7rem 0.35rem 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.tutoriales__item figcaption strong {
+  font-size: 1.02rem;
+  font-weight: 600;
+}
+.tutoriales__item figcaption span {
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: #5d4f40;
+}
+.tutoriales__nota {
+  margin-top: 1rem;
+  font-size: 0.8rem;
+  font-style: italic;
+  color: #5d4f40;
+}

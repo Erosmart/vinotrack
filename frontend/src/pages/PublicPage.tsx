@@ -8,6 +8,7 @@ import { PlateFigure } from "../components/Plate";
 import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
 import { FileteCentral } from "../components/Ornaments";
+import { Tutoriales } from "../components/Tutoriales";
 
 type Estado =
   | { fase: "cargando" }
@@ -320,6 +321,8 @@ function FichaLote({ id }: { id: string }) {
           recalled={recalled}
         />
       )}
+
+      <Tutoriales />
 
       <p className="ficha-publica__pie">
         {declaredReal

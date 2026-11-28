@@ -20,6 +20,40 @@ Stellar; every data point shows its verification level (1–4).
 | [`docs/ENTREGA-G2-G3.md`](docs/ENTREGA-G2-G3.md) | Estado de entrega G2/G3 y scripts `prepare-testnet`/`check-testnet` |
 | [`docs/direcciones/`](docs/direcciones/) | Mesa de diseño estática (5 conceptos; elegida la dirección Herbario) |
 
+## Demo lista para probar — bodega ficticia con anclaje real en testnet
+
+La instancia incluye una bodega de demostración completa (Finca Los Andes —
+ficticia) con un lote publicado, toda su cadena de suministro confirmada por
+los actores y **27 escrituras reales confirmadas en Stellar testnet**.
+
+**Panel de la bodega** — entrá en `/bodega` con:
+
+```
+email:    demo@fincalosandes.test
+clave:    demo-vinotrack-2026
+```
+
+**Cómo probar el QR con el celular** (dos caminos):
+
+1. **En la home** (`/`): bajá hasta la sección **«Verificá una botella»**,
+   tocá *Escanear con cámara* y apuntá a cualquier QR de `demo-fabrica/`
+   (o pegá el código a mano, p. ej. `VT-Yhgj-mihpVC7qg`).
+2. **Directo por URL**: `/v/VT-Yhgj-mihpVC7qg` es el retrato de la botella 1
+   con su recorrido declarado y las confirmaciones de cada actor;
+   `/l/L-2026-0001` es la ficha pública completa del lote (e-label UE,
+   orígenes, documentos, evidencia testnet verificable en vivo).
+
+Los QR impresos en PNG y la hoja de etiquetas en PDF están en
+[`demo-fabrica/`](demo-fabrica/LEEME.md) — imprimirlos o mostrarlos en
+pantalla alcanza para probar el escáner.
+
+**Tutoriales en video** — la botella escaneada y la ficha pública incluyen la
+sección *«Cómo funciona VinoTrack»* con dos videos grabados sobre esta misma
+demo: cómo registrar un lote y cómo confirma la cadena de suministro.
+
+> Todos los datos y documentos de la demo son ficticios; el anclaje en
+> Stellar testnet es real y se puede verificar en stellar.expert.
+
 ## Estructura
 
 ```

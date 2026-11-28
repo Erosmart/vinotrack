@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Tutoriales } from "../components/Tutoriales";
 import { appApi } from "../lib/appApi";
 import type { UnitInfo } from "../lib/appApi";
 import { ApiError } from "../lib/api";
@@ -394,6 +395,8 @@ function UnitInner({ code }: { code: string }) {
           {scan.fase === "error" && <p role="alert">No se pudo registrar: {scan.mensaje}</p>}
         </section>
       )}
+
+      <Tutoriales />
 
       <p className="ficha-publica__pie">
         <Link to="/">Volver al Herbario</Link>
