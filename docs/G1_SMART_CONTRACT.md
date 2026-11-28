@@ -306,7 +306,9 @@ Reglas:
 
 - `Opened` es irreversible.
 - `Voided` es terminal.
-- No existen transiciones al mismo estado.
+- No existen transiciones al mismo estado. En particular, backend no debe
+  enviar `Scanned -> Scanned` en escaneos repetidos; debe registrar la señal
+  off-chain y solo escribir on-chain cuando haya un cambio de estado real.
 - La ausencia de entrada (`None`) equivale a código Merkle-only/pre-on-chain;
   cualquiera de los cinco estados on-chain puede ser la primera escritura.
 - La validez real del código no depende solo de `UnitRecord`: depende de que el
@@ -402,7 +404,9 @@ Reglas:
 - La bodega autora no puede attestarse a sí misma.
 - La pareja `(EventKind, ActorRole)` debe estar permitida por la matriz exacta
   de attestations; `Winery` no puede attestar en MVP.
-- Una sola attestation por `(batch_id,event_hash,actor)`.
+- Una sola attestation por `(batch_id,event_hash,actor)`. Si esa attestation es
+  revocada, el registro histórico sigue existiendo y el mismo actor no puede
+  volver a attestar: un segundo intento devuelve `AlreadyAttested`.
 - Si el evento está revocado o el lote retirado, falla.
 - El nivel sube pero nunca baja por agregar attestations de menor nivel.
 - Devuelve el nivel resultante.
@@ -514,6 +518,11 @@ Al revocar una attestation, el contrato recalcula el nivel desde `base` y las
 attestations no revocadas restantes. Por tanto, el nivel es monótono mientras
 solo se agregan firmas, pero puede bajar correctamente cuando una firma válida
 es retirada.
+
+Desactivar un actor con `set_actor_active(actor,false)` bloquea operaciones
+futuras, pero no modifica attestations históricas ni baja niveles ya alcanzados.
+Si una firma histórica queda comprometida, admin o el propio actor debe revocar
+esa attestation explícitamente con `revoke_attestation`.
 
 ---
 
