@@ -178,14 +178,16 @@ sin bloquearse. Ver plantilla completa en `backend/.env.example`.
 |---|---|
 | `STELLAR_G1_CONTRACT_ID` | ID (`C…`) del contrato Soroban en Testnet. Instancia activa del piloto: `CAW7MWDZBSQG2FPVDWVENMLNYBI4RZHUPATOSCJ7OEFSENCTYC3YV6VT` (ver `contracts/DEPLOYMENTS.md`). |
 | `PILOT_ADMIN_SECRET` | Secret (`S…`) del admin piloto en Testnet (placeholder: `<S…-secret-admin-piloto-testnet>`). Necesaria para `register_actor` y `set_unit_state`. Solo Testnet; jamás usar una cuenta con fondos reales. |
-| `VINOTRACK_WALLET_KEY` | Clave maestra de 32 bytes en hex (64 caracteres; placeholder: `<64-hex-32-bytes>`) para cifrar los secrets custodiados. Obligatoria con `NODE_ENV=production`; en desarrollo usa una clave fija insegura. Generar con `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. |
+| `VINOTRACK_WALLET_KEY` | Clave maestra de 32 bytes en hex (64 caracteres; placeholder: `<64-hex-32-bytes>`) para cifrar los secrets custodiados. Recomendada con `NODE_ENV=production`: si falta, el servidor genera una sola y la persiste en `.wallet-master-key` junto a la base SQLite (mismo volumen — no empeora el modelo de amenaza del piloto y evita que un deploy sin configuración quede inútil; base y clave viven y mueren juntas). En desarrollo usa una clave fija insegura. Generar con `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. |
 | `STELLAR_RPC_URL` | Opcional; por defecto `https://soroban-testnet.stellar.org`. |
 
 Para despliegue en Railway con volumen persistente en `/data`: definir
 `VINOTRACK_APP=1`, `PUBLIC_BASE_URL` (HTTPS), `REGISTRATION_KEY`,
-`DATABASE_PATH=/data/vinotrack-app.db`, `STELLAR_G1_CONTRACT_ID`,
-`PILOT_ADMIN_SECRET` y `VINOTRACK_WALLET_KEY`. `TRUST_PROXY_HOPS=1` ya
-viene fijada en el `Dockerfile`.
+`DATABASE_PATH=/data/vinotrack-app.db`, `STELLAR_G1_CONTRACT_ID` y
+`PILOT_ADMIN_SECRET`. `VINOTRACK_WALLET_KEY` es recomendada pero ya no
+bloqueante: sin ella la custodia opera con la clave local del volumen
+(`/api/mode` lo informa en `walletCustody`: `entorno` | `archivo-local` |
+`desarrollo`). `TRUST_PROXY_HOPS=1` ya viene fijada en el `Dockerfile`.
 
 ### Modelo de custodia y fondeo
 

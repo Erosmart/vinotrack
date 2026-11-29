@@ -36,16 +36,16 @@ if (process.env.VINOTRACK_APP === "1") {
 
 app.listen(port, host, () => {
   console.log(`vinotrack-backend listening on http://${host}:${port}`);
-  // diagnóstico operativo adelantado: sin clave maestra en producción el
-  // alta de bodegas (incluida la siembra demo) falla recién en el primer
-  // signup con un 500 opaco — mejor avisar fuerte desde el arranque.
+  // diagnóstico operativo: la custodia de wallets siempre funciona (la
+  // clave local del volumen se genera sola en producción), pero conviene
+  // dejar en el log de qué origen sale la clave maestra.
   if (process.env.VINOTRACK_APP === "1") {
-    void import("./services/wallet.js").then(({ walletKeyConfigured }) => {
-      if (!walletKeyConfigured()) {
-        console.error(
-          "⚠ VINOTRACK_WALLET_KEY ausente o inválida en producción — el registro " +
-            "de bodegas y la siembra demo van a fallar hasta configurarla (32 bytes en hex).",
-        );
+    void import("./services/wallet.js").then(({ walletKeyMode, masterKey }) => {
+      try {
+        masterKey(); // fuerza la generación/lectura temprana — falla aquí, no en el primer signup
+        console.log(`custodia de wallets: clave maestra por ${walletKeyMode()}`);
+      } catch (err) {
+        console.error(`⚠ custodia de wallets inoperante: ${(err as Error).message}`);
       }
     });
   }

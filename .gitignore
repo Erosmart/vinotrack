@@ -24,3 +24,4 @@ Thumbs.db
 
 # salida de backend/scripts/fabrica-demo.mjs
 demo-fabrica/
+.tmp-caps/

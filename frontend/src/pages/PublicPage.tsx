@@ -9,10 +9,11 @@ import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
 import { FileteCentral } from "../components/Ornaments";
 import { Tutoriales } from "../components/Tutoriales";
+import { VITRINA_LOT_ID, vitrinaFicha } from "../lib/vitrina";
 
 type Estado =
   | { fase: "cargando" }
-  | { fase: "ok"; data: PublicLot }
+  | { fase: "ok"; data: PublicLot; vitrina?: boolean }
   | { fase: "no-encontrada" }
   | { fase: "error"; mensaje: string };
 
@@ -63,6 +64,15 @@ function FichaLote({ id }: { id: string }) {
       .then((data) => vivo && setEstado({ fase: "ok", data }))
       .catch((e) => {
         if (!vivo) return;
+        // La ficha de la vitrina responde SIEMPRE — el payload congelado
+        // recomputable acá mismo y el anclaje testnet son los reales de la
+        // demo de referencia (ver lib/vitrina). Los datos vivos de la
+        // instancia, cuando existen, siempre ganan porque este camino solo
+        // se toma cuando la API no conoce el lote.
+        if (id === VITRINA_LOT_ID && e instanceof ApiError && (e.status === 404 || e.status === 0)) {
+          setEstado({ fase: "ok", data: vitrinaFicha as unknown as PublicLot, vitrina: true });
+          return;
+        }
         if (e instanceof ApiError && e.status === 404)
           setEstado({ fase: "no-encontrada" });
         else
@@ -152,6 +162,19 @@ function FichaLote({ id }: { id: string }) {
         <p className="ficha-publica__sub">
           {p.winery} · {p.region} · lote {p.lot}
         </p>
+        {estado.vitrina && (
+          <p className="vitrina-nota">
+            Vitrina estática de la demo — esta instancia aún no sembró su copia
+            viva. La huella se recomputa acá mismo y el anclaje en Stellar
+            testnet es real{" "}
+            {typeof estado.data.chain?.explorer === "string" && (
+              <a href={estado.data.chain.explorer} target="_blank" rel="noopener noreferrer">
+                — consultable en el explorer ↗
+              </a>
+            )}
+            .
+          </p>
+        )}
         <FileteCentral className="ficha-publica__filete" />
       </header>
 
@@ -313,7 +336,7 @@ function FichaLote({ id }: { id: string }) {
       </section>
 
       {/* ---- Evidencia G1/Testnet (solo si el lote tiene comprobante) ---- */}
-      {estado.data.hasReceipt === true && (
+      {estado.data.hasReceipt === true && !estado.vitrina && (
         <ReceiptVerify
           key={id}
           lotId={id}

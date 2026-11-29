@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { appApi } from "../lib/appApi";
+import { VITRINA_CODE, VITRINA_LOT_ID } from "../lib/vitrina";
+import { qrDataUrlHerbario } from "../lib/vitrina/qr";
 
 // QR de la botella de muestra de la bodega de demostración (Finca Los Andes,
 // ficticia). El visitante lo escanea con el celular y cae en el retrato real
 // de la botella — con su recorrido declarado, las confirmaciones de los
-// actores y la evidencia verificable en Stellar testnet. Si la demo no está
-// sembrada (404), la sección no se muestra.
+// actores y la evidencia verificable en Stellar testnet.
+//
+// La sección SIEMPRE aparece: si la instancia todavía no sembró su demo
+// viva (la siembra tarda ~1 minuto o testnet está caída), se muestra la
+// vitrina estática horneada en el frontend — cuya evidencia on-chain es
+// igualmente real y verificable — con el QR generado acá mismo en el
+// navegador apuntando a esta instancia.
 export function DemoScan() {
   const [demo, setDemo] = useState<{
     lotId: string;
@@ -23,7 +30,14 @@ export function DemoScan() {
         if (vivo) setDemo(d);
       })
       .catch(() => {
-        // sin demo sembrada — la sección simplemente no aparece
+        // sin demo sembrada en la instancia — cae la vitrina estática:
+        // mismos contenidos, QR generado en el navegador apuntando a
+        // esta misma instancia (la botella se renderiza desde el módulo
+        // estático, ver lib/vitrina).
+        const scanUrl = `${window.location.origin}/v/${VITRINA_CODE}`;
+        void qrDataUrlHerbario(scanUrl).then((qrDataUrl) => {
+          if (vivo) setDemo({ lotId: VITRINA_LOT_ID, code: VITRINA_CODE, scanUrl, qrDataUrl });
+        });
       });
     return () => {
       vivo = false;

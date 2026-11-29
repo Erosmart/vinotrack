@@ -7,10 +7,14 @@ import { ApiError } from "../lib/api";
 import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
 import { stellarTxExplorerUrl } from "../components/ChainBadge";
+import { VITRINA_CODE, vitrinaUnidad } from "../lib/vitrina";
 
+// vitrina: la botella se renderizó desde el módulo estático horneado en
+// el frontend (lib/vitrina) porque esta instancia no conoce el código —
+// la evidencia on-chain que muestra es real y recomputa acá mismo.
 type Fase =
   | { fase: "cargando" }
-  | { fase: "ok"; data: UnitInfo }
+  | { fase: "ok"; data: UnitInfo; vitrina?: boolean }
   | { fase: "no-encontrada" }
   | { fase: "error"; mensaje: string };
 
@@ -179,6 +183,21 @@ function UnitInner({ code }: { code: string }) {
       })
       .catch((e) => {
         if (!vivo) return;
+        // La botella de la vitrina responde SIEMPRE, aunque la instancia
+        // no la conozca: su evidencia (raíz Merkle, anclaje testnet del
+        // lote) es pública y se recomputa en este navegador igual que la
+        // de cualquier unidad viva — no es un retrato fingido.
+        if (code === VITRINA_CODE && e instanceof ApiError && (e.status === 404 || e.status === 0)) {
+          void (async () => {
+            const data = vitrinaUnidad;
+            if (!vivo) return;
+            setFase({ fase: "ok", data, vitrina: true });
+            if (data.merkle && !data.merkle.note) {
+              setProof(await verifyLocal(code, data.merkle));
+            }
+          })();
+          return;
+        }
         if (e instanceof ApiError) {
           if (e.status === 404) setFase({ fase: "no-encontrada" });
           else if (e.status === 0) setFase({ fase: "error", mensaje: "sin conexión con el backend" });
@@ -251,6 +270,13 @@ function UnitInner({ code }: { code: string }) {
           {lot && <>{String(snap?.cultivar ?? lot.cultivar ?? "")} · {lot.formatMl} ml · lote {lot.id} · </>}
           unidad <code className="unidad__codigo">{code}</code>
         </p>
+        {fase.vitrina && (
+          <p className="vitrina-nota">
+            Vitrina estática de la demo — esta instancia aún no sembró su copia
+            viva. El anclaje en Stellar testnet y la prueba Merkle son reales y
+            se verifican acá mismo.
+          </p>
+        )}
       </header>
 
       {recalled && (
@@ -378,12 +404,12 @@ function UnitInner({ code }: { code: string }) {
       {snap?.elabel ? <ELabel payload={snap.elabel as never} /> : null}
 
       {/* evidencia G1 del LOTE — solo si hay comprobante registrado */}
-      {lot?.hasReceipt === true && snap && (
+      {lot?.hasReceipt === true && snap && !fase.vitrina && (
         <ReceiptVerify lotId={lot.id} payload={snap} recalled={recalled} />
       )}
 
       {/* escaneo anónimo opt-in — fuera del e-label, sin IP/dispositivo */}
-      {verifiable && (
+      {verifiable && !fase.vitrina && (
         <section className="verificacion" aria-labelledby="t-scan">
           <h2 className="verificacion__titulo" id="t-scan">Registrar lectura (opcional)</h2>
           <p className="verificacion__nota">

@@ -79,12 +79,12 @@ export async function createApp() {
         import("./services/chain.js"),
         import("./services/wallet.js"),
       ]).then(
-        ([{ g1Configured }, { chainWritesEnabled }, { walletKeyConfigured }]) => {
+        ([{ g1Configured }, { chainWritesEnabled }, { walletKeyMode }]) => {
           res.json({
             ...body,
             g1Configured: g1Configured(),
             chainWrites: chainWritesEnabled(),
-            walletCustody: walletKeyConfigured(),
+            walletCustody: walletKeyMode(),
           });
         },
       );

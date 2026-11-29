@@ -54,6 +54,14 @@ demo: cómo registrar un lote y cómo confirma la cadena de suministro.
 > Todos los datos y documentos de la demo son ficticios; el anclaje en
 > Stellar testnet es real y se puede verificar en stellar.expert.
 
+**Vitrina estática** — la home, la botella de muestra y la ficha del lote
+se ven SIEMPRE, incluso con la base vacía o la siembra a medio hacer: el
+frontend lleva horneada una copia estática de la demo de referencia
+(`frontend/src/lib/vitrina/`) cuya evidencia es real — la prueba Merkle
+recomputa en el navegador y el anclaje vive en la testnet pública de
+Stellar (ledger 5976055). Cuando la instancia siembra su copia viva, los
+datos en vivo reemplazan a la vitrina automáticamente.
+
 **Siembra automática** — el servidor siembra la demo solo al arrancar si la
 bodega ficticia no existe (`backend/src/services/demo-seed.ts` corre la
 fábrica contra su propia API — nada está hardcodeado, todo verifica de

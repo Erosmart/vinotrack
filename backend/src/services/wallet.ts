@@ -1,4 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Keypair } from "@stellar/stellar-sdk";
 import { db } from "../db.js";
 
@@ -6,11 +8,20 @@ import { db } from "../db.js";
 //
 // Cada bodega (y cada actor del catálogo que atestigua) recibe una cuenta
 // Stellar generada y fondeada automáticamente. El secret se guarda cifrado
-// con AES-256-GCM bajo una clave maestra de entorno:
+// con AES-256-GCM bajo una clave maestra, que se resuelve en este orden:
 //
-//   VINOTRACK_WALLET_KEY — 32 bytes en hex (64 chars). Obligatoria en
-//   producción; en desarrollo se usa una clave fija INSEGURA para no
-//   bloquear el arranque local (las wallets dev son descartables).
+//   1. VINOTRACK_WALLET_KEY — 32 bytes en hex (64 chars), variable de
+//      entorno. La opción operativa fuerte: la clave vive fuera del
+//      volumen de datos y una fila de la base por sí sola no alcanza
+//      para controlar las cuentas.
+//   2. Archivo `.wallet-master-key` junto a la base SQLite — se genera
+//      solo en el primer arranque de producción y persiste en el mismo
+//      volumen que la base. No empeora el límite ya aceptado del piloto
+//      (quien controle el volumen controla las cuentas) y evita que un
+//      deploy sin configuración manual quede inútil. Si el volumen se
+//      pierde, base y clave mueren juntas — estado consistente.
+//   3. DEV_MASTER — clave fija INSEGURA solo fuera de producción, para
+//      no bloquear el arranque local (las wallets dev son descartables).
 //
 // Límite honesto del piloto: quien tenga la base SQLite + la clave maestra
 // controla todas las cuentas. Es el modelo aceptado para testnet; mainnet
@@ -23,23 +34,69 @@ function rawMasterKeyHex(): string | undefined {
   return hex && /^[0-9a-fA-F]{64}$/.test(hex) ? hex : undefined;
 }
 
-// ¿La custodia de wallets está operativa? En producción exige la clave
-// maestra; en desarrollo alcanza la clave fija de descarte. Es el chequeo
-// que adelanta el diagnóstico de arranque — sin exponer la clave misma.
-export function walletKeyConfigured(): boolean {
-  if (rawMasterKeyHex()) return true;
-  return process.env.NODE_ENV !== "production";
+function keyFilePath(): string {
+  const dbPath = process.env.DATABASE_PATH ?? "./vinotrack-herbario-demo.db";
+  return join(dirname(dbPath), ".wallet-master-key");
+}
+
+const KEY_HEX = /^[0-9a-fA-F]{64}$/;
+let cachedLocalKey: Buffer | undefined;
+
+// Clave maestra local del volumen: se lee si existe, se genera si falta.
+// `wx` evita que dos arranques simultáneos pisen la clave del otro — el
+// que pierde la carrera relee el archivo ganador.
+function localMasterKey(): Buffer {
+  if (cachedLocalKey) return cachedLocalKey;
+  const file = keyFilePath();
+  try {
+    const existing = readFileSync(file, "utf8").trim();
+    if (KEY_HEX.test(existing)) {
+      cachedLocalKey = Buffer.from(existing, "hex");
+      return cachedLocalKey;
+    }
+  } catch {
+    // no existe todavía — se genera abajo
+  }
+  const generated = randomBytes(32);
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, generated.toString("hex"), { mode: 0o600, flag: "wx" });
+    console.warn(
+      `⚠ VINOTRACK_WALLET_KEY no configurada — clave maestra local generada en ${file}. ` +
+        "Válida para el piloto (mismo volumen que la base); configurá la variable para operación seria.",
+    );
+  } catch {
+    // otro proceso la creó primero — releer la ganadora
+    try {
+      const winner = readFileSync(file, "utf8").trim();
+      if (KEY_HEX.test(winner)) {
+        cachedLocalKey = Buffer.from(winner, "hex");
+        return cachedLocalKey;
+      }
+    } catch {
+      // cae al error de abajo
+    }
+    throw new Error(
+      "VINOTRACK_WALLET_KEY requerida en producción (32 bytes en hex): no se pudo " +
+        `leer ni escribir la clave local en ${file}. ` +
+        "Generala con: node -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\"",
+    );
+  }
+  cachedLocalKey = generated;
+  return cachedLocalKey;
+}
+
+// Origen de la clave maestra — diagnóstico operativo sin exponer la clave.
+export function walletKeyMode(): "entorno" | "archivo-local" | "desarrollo" {
+  if (rawMasterKeyHex()) return "entorno";
+  if (process.env.NODE_ENV !== "production") return "desarrollo";
+  return "archivo-local";
 }
 
 export function masterKey(): Buffer {
   const hex = rawMasterKeyHex();
   if (hex) return Buffer.from(hex, "hex");
-  if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "VINOTRACK_WALLET_KEY requerida en producción (32 bytes en hex). " +
-        "Generala con: node -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\"",
-    );
-  }
+  if (process.env.NODE_ENV === "production") return localMasterKey();
   return Buffer.from(DEV_MASTER, "hex");
 }
 

@@ -56,6 +56,12 @@ export interface PublicLot {
   // true solo si el lote tiene evidencia G1 registrada — habilita el
   // botón "Verificar en Stellar Testnet" (lectura fresca cada vez).
   hasReceipt?: boolean;
+  chain?: {
+    status: string; txHash: string | null; ledger: number | null; explorer: string | null;
+  } | null;
+  verify?: {
+    local?: string; anchored?: boolean; note?: string;
+  };
   timeline?: {
     kind: string; level: number; declaredBy: string;
     description: string | null; revoked: boolean; at: string;

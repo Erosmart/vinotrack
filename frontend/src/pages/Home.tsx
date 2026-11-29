@@ -8,6 +8,7 @@ import { PlateFigure } from "../components/Plate";
 import { FileteCentral, Zarcillo } from "../components/Ornaments";
 import { QrVerify } from "../components/QrVerify";
 import { DemoScan } from "../components/DemoScan";
+import { vitrinaHerbario } from "../lib/vitrina";
 
 const ESTADO_TXT: Record<string, string> = {
   draft: "borrador",
@@ -26,6 +27,22 @@ interface SheetRow {
   plateKey: string | null;
   datos: string;
   estado: string;
+  vitrina?: boolean;
+}
+
+// Lámina de la vitrina estática (lib/vitrina): entra cuando la instancia
+// todavía no tiene fichas propias — así el índice nunca amanece vacío.
+// Marcada como vitrina de muestra; cuando la siembra completa o hay
+// fichas reales, desaparece sola porque los datos vivos ganan.
+function vitrinaSheets(): SheetRow[] {
+  return vitrinaHerbario.map((r) => ({
+    id: r.id,
+    title: r.product,
+    plateKey: r.cultivar,
+    datos: `${r.id} · ${r.vintage ?? "s/a"} · ${r.bottledOn ?? ""}`,
+    estado: "publicado",
+    vitrina: true,
+  }));
 }
 
 export function Home({ mode = "demo" }: { mode?: "demo" | "app" }) {
@@ -42,16 +59,20 @@ export function Home({ mode = "demo" }: { mode?: "demo" | "app" }) {
         .herbario()
         .then((rows) =>
           setSheets(
-            rows.map((r) => ({
-              id: r.id,
-              title: r.product,
-              plateKey: r.cultivar,
-              datos: `${r.id} · ${r.vintage ?? "s/a"} · ${r.bottledOn ?? ""}`,
-              estado: r.recalled ? "retirado" : "publicado",
-            })),
+            rows.length
+              ? rows.map((r) => ({
+                  id: r.id,
+                  title: r.product,
+                  plateKey: r.cultivar,
+                  datos: `${r.id} · ${r.vintage ?? "s/a"} · ${r.bottledOn ?? ""}`,
+                  estado: r.recalled ? "retirado" : "publicado",
+                }))
+              : // índice vacío (siembra en curso o instancia fresca) — entra la vitrina
+                vitrinaSheets(),
           ),
         )
-        .catch(fail);
+        // índice inaccesible — la vitrina garantiza la muestra igual
+        .catch(() => setSheets(vitrinaSheets()));
     } else {
       api
         .listHerbario()
@@ -201,6 +222,7 @@ export function Home({ mode = "demo" }: { mode?: "demo" | "app" }) {
                       <span className="lamina-ficha__estado">
                         {s.estado}
                         {s.estado === "retirado" ? " · RETIRADA" : ""}
+                        {s.vitrina ? " · vitrina de muestra" : ""}
                       </span>
                       <span className="lamina-ficha__abrir" aria-hidden="true">
                         Abrir ficha <span className="lamina-ficha__flecha">→</span>

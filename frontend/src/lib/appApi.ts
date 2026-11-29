@@ -312,6 +312,7 @@ export const appApi = {
     req<{
       payload: Record<string, unknown>; dataHash: string; merkleRoot: string | null;
       recalled: boolean; recalledReason: string | null; registry: string;
+      hasReceipt?: boolean;
       chain?: ChainStatus | null;
       timeline: { kind: string; level: number; declaredBy: string; description: string | null; revoked: boolean; at: string }[];
       elabelI18n?: Record<string, Record<string, string>>;
@@ -326,7 +327,7 @@ export const appApi = {
         treeSize: number;
         siblings: { position: "left" | "right"; hash: string }[];
       };
-      root?: string; reason?: string;
+      root?: string; reason?: string; registry?: string;
     }>(`/v/${encodeURIComponent(code)}/verify`),
   scan: (code: string, scanId: string, country?: string) =>
     post<{ ok: boolean; state?: string; anomaly?: string | null; idempotent?: boolean }>(
