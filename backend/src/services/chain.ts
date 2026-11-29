@@ -202,8 +202,30 @@ async function alreadyEffective(
       const rv = await simulateRead(contractId, "get_actor", new Address(args.actor as string).toScVal());
       return rv !== null; // existe y no dio error → ya registrado
     }
-    // add_event/attest/set_unit_state: la dedupe por ref_id cubre el caso común;
-    // el contrato además tolera/rechaza duplicados según su propia lógica.
+    if (kind === "add_event") {
+      // si la tx confirmó on-chain pero el crash/reinicio impidió registrarlo,
+      // el reintento choca con EventAlreadyExists (#9) hasta morir en vano.
+      // La lectura directa lo detecta: el evento ya está anclado con ese hash.
+      const rv = await simulateRead(
+        contractId,
+        "get_event",
+        hexBytes32(args.batchId as string),
+        hexBytes32(args.eventHash as string),
+      );
+      return rv !== null;
+    }
+    if (kind === "attest") {
+      // ídem para attestations — evita quemar reintentos contra AlreadyAttested.
+      const rv = await simulateRead(
+        contractId,
+        "get_attestation",
+        hexBytes32(args.batchId as string),
+        hexBytes32(args.eventHash as string),
+        new Address(args.actor as string).toScVal(),
+      );
+      return rv !== null;
+    }
+    // set_unit_state: la dedupe por ref_id cubre el caso común.
     return false;
   } catch {
     return false;

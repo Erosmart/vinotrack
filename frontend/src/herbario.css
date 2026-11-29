@@ -2949,3 +2949,71 @@ a.chain-badge--confirmed:hover {
     width: 100%;
   }
 }
+
+/* ——— vitrina: la vinoteca de muestra — varios vinos, varias cadenas —— */
+.demo-scan__vinoteca {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--paper-edge, #d9cdb4);
+}
+.demo-scan__vinoteca-nota {
+  margin: 0 0 12px;
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+.demo-scan__miniaturas {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.demo-scan__miniatura {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  width: 132px;
+  padding: 10px 10px 12px;
+  text-align: center;
+  text-decoration: none;
+  background: var(--paper-card, #f8f2e3);
+  border: 1px solid var(--paper-edge, #d9cdb4);
+  border-radius: 3px;
+  box-shadow: 0 2px 6px rgba(48, 39, 31, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.demo-scan__miniatura:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 5px 14px rgba(48, 39, 31, 0.14);
+}
+.demo-scan__miniatura img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.demo-scan__miniatura--retirada img {
+  opacity: 0.55;
+  filter: saturate(0.3);
+}
+.demo-scan__miniatura-nombre {
+  font-family: var(--sans);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--ink-soft);
+}
+.demo-scan__miniatura--retirada .demo-scan__miniatura-nombre {
+  color: var(--garnet, #6f1d2f);
+}
+@media (max-width: 720px) {
+  .demo-scan__miniaturas {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 10px;
+  }
+  .demo-scan__miniatura {
+    width: auto;
+  }
+}

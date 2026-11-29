@@ -44,31 +44,47 @@ publicRouter.get("/herbario/demo", async (_req, res) => {
     .prepare(`SELECT winery_id FROM operator WHERE email = ?`)
     .get("demo@fincalosandes.test") as { winery_id: string } | undefined;
   if (!demoWinery) return res.status(404).json({ error: "sin demo sembrada" });
-  const lot = db
+  // una botella por cada lote publicado de la demo — la home las muestra
+  // todas escaneables; la destacada es la primera NO retirada (escanear
+  // el rosado retirado es la variación negativa, no la bienvenida).
+  const lots = db
     .prepare(
-      `SELECT b.id FROM bottling_lot b
+      `SELECT b.id, b.recalled_reason, p.name AS product FROM bottling_lot b
        JOIN product p ON p.id = b.product_id
        WHERE p.winery_id = ? AND b.published = 1
-       ORDER BY b.bottled_at DESC, b.id DESC LIMIT 1`,
+       ORDER BY b.id ASC`,
     )
-    .get(demoWinery.winery_id) as { id: string } | undefined;
-  if (!lot) return res.status(404).json({ error: "la demo aún no publicó su lote" });
-  const unit = db
-    .prepare(
-      `SELECT code FROM unit
-       WHERE bottling_lot_id = ? AND state != 'voided'
-       ORDER BY serial LIMIT 1`,
-    )
-    .get(lot.id) as { code: string } | undefined;
-  if (!unit) return res.status(404).json({ error: "la demo no tiene botellas activas" });
-  const scanUrl = unitUrl(unit.code);
-  const qrDataUrl = await QRCode.toDataURL(scanUrl, {
+    .all(demoWinery.winery_id) as { id: string; recalled_reason: string | null; product: string }[];
+  if (!lots.length) return res.status(404).json({ error: "la demo aún no publicó su lote" });
+  const unitOf = db.prepare(
+    `SELECT code FROM unit
+     WHERE bottling_lot_id = ? AND state != 'voided'
+     ORDER BY serial LIMIT 1`,
+  );
+  const botellas = [];
+  for (const lot of lots) {
+    const unit = unitOf.get(lot.id) as { code: string } | undefined;
+    if (!unit) continue;
+    botellas.push({
+      lotId: lot.id,
+      code: unit.code,
+      scanUrl: unitUrl(unit.code),
+      product: lot.product,
+      recalled: lot.recalled_reason != null,
+    });
+  }
+  if (!botellas.length) return res.status(404).json({ error: "la demo no tiene botellas activas" });
+  const destacada = botellas.find((b) => !b.recalled) ?? botellas[0];
+  const qrDataUrl = await QRCode.toDataURL(destacada.scanUrl, {
     errorCorrectionLevel: "M",
     margin: 2,
     width: 512,
     color: { dark: "#30271f", light: "#f5eedd" },
   });
-  res.json({ lotId: lot.id, code: unit.code, scanUrl, qrDataUrl });
+  res.json({
+    lotId: destacada.lotId, code: destacada.code, scanUrl: destacada.scanUrl, qrDataUrl,
+    botellas,
+  });
 });
 
 publicRouter.get("/l/:id", (req, res) => {

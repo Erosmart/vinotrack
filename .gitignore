@@ -16,6 +16,13 @@ dist/
 *.db
 *.db-journal
 
+# Clave maestra de wallets custodiadas — NUNCA versionar
+.wallet-master-key
+
+# Salida generada de la fábrica de demo (QR, PDF, CSV por corrida)
+demo-fabrica/
+backend/demo-fabrica/
+
 # OS / editors
 .DS_Store
 Thumbs.db

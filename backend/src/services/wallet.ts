@@ -89,15 +89,30 @@ function localMasterKey(): Buffer {
 // Origen de la clave maestra — diagnóstico operativo sin exponer la clave.
 export function walletKeyMode(): "entorno" | "archivo-local" | "desarrollo" {
   if (rawMasterKeyHex()) return "entorno";
-  if (process.env.NODE_ENV !== "production") return "desarrollo";
-  return "archivo-local";
+  if (cachedLocalKey) return "archivo-local";
+  const file = keyFilePath();
+  try {
+    if (KEY_HEX.test(readFileSync(file, "utf8").trim())) return "archivo-local";
+  } catch {
+    // sin archivo todavía
+  }
+  return process.env.NODE_ENV === "production" ? "archivo-local" : "desarrollo";
 }
 
 export function masterKey(): Buffer {
   const hex = rawMasterKeyHex();
   if (hex) return Buffer.from(hex, "hex");
-  if (process.env.NODE_ENV === "production") return localMasterKey();
-  return Buffer.from(DEV_MASTER, "hex");
+  // La clave de archivo gobierna en TODOS los modos, no solo producción:
+  // la invariante es "una base = una clave", viajando juntas en el volumen.
+  // Si dev cifrara con otra clave que producción, las wallets de la base
+  // quedarían indescifrables para siempre al alternar de modo.
+  try {
+    return localMasterKey();
+  } catch (err) {
+    if (process.env.NODE_ENV === "production") throw err;
+    // último recurso dev cuando el volumen no es escribible (tests efímeros)
+    return Buffer.from(DEV_MASTER, "hex");
+  }
 }
 
 function encryptSecret(secret: string): string {

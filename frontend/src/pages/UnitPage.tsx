@@ -7,7 +7,7 @@ import { ApiError } from "../lib/api";
 import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
 import { stellarTxExplorerUrl } from "../components/ChainBadge";
-import { VITRINA_CODE, vitrinaUnidad } from "../lib/vitrina";
+import { vitrinaPorCodigo } from "../lib/vitrina";
 import { FileteCentral } from "../components/Ornaments";
 import { formatTimestamp, labelActorRole, labelEventKind } from "../lib/labels";
 
@@ -167,9 +167,10 @@ function UnitInner({ code }: { code: string }) {
         // no la conozca: su evidencia (raíz Merkle, anclaje testnet del
         // lote) es pública y se recomputa en este navegador igual que la
         // de cualquier unidad viva — no es un retrato fingido.
-        if (code === VITRINA_CODE && e instanceof ApiError && (e.status === 404 || e.status === 0)) {
+        const vitrina = vitrinaPorCodigo(code);
+        if (vitrina && e instanceof ApiError && (e.status === 404 || e.status === 0)) {
           void (async () => {
-            const data = vitrinaUnidad;
+            const data = vitrina.unidad;
             if (!vivo) return;
             setFase({ fase: "ok", data, vitrina: true });
             if (data.merkle && !data.merkle.note) {

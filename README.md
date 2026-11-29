@@ -23,8 +23,17 @@ Stellar; every data point shows its verification level (1–4).
 ## Demo lista para probar — bodega ficticia con anclaje real en testnet
 
 La instancia incluye una bodega de demostración completa (Finca Los Andes —
-ficticia) con un lote publicado, toda su cadena de suministro confirmada por
-los actores y **27 escrituras reales confirmadas en Stellar testnet**.
+ficticia) con **cinco lotes publicados**, cada uno una variación distinta de
+la cadena de suministro y del nivel de verificación, todo anclado con
+escrituras reales confirmadas en Stellar testnet:
+
+| # | Vino | Variación de la cadena | Nivel de verificación |
+|---|------|------------------------|-----------------------|
+| 1 | Los Andes Reserva Malbec 2026 | exportación UE completa (10 eventos) | todo confirmado por los actores |
+| 2 | El Cepillo Torrontés de Altura 2026 | vino joven de consumo nacional | confirmación parcial — el transportista nunca acusó (invitación pendiente) |
+| 3 | Vino deMonte Cabernet Sauvignon 2024 | guarda de 14 meses + exportación | con un **evento invalidado** a la vista (análisis erróneo corregido por el laboratorio) |
+| 4 | Gran Corte Andino 2025 | blend multi-origen de dos fincas | completa, multi-fuente |
+| 5 | Rosado de Los Andes 2026 | cadena corta | **lote retirado** — verificación negativa: «no consumir» |
 
 **Panel de la bodega** — entrá en `/bodega` con:
 
@@ -33,19 +42,15 @@ email:    demo@fincalosandes.test
 clave:    demo-vinotrack-2026
 ```
 
-**Cómo probar el QR con el celular** (dos caminos):
+**Cómo probar el QR con el celular** — al pie de la home hay una sección
+**«Probala con tu celular»** con el QR de cada uno de los 5 vinos: escaneá
+cualquiera y caés en el retrato real de esa botella — su recorrido declarado,
+las confirmaciones de los actores y la evidencia verificable en vivo contra
+Stellar testnet. El rosado (marcado como retirado) muestra la verificación
+negativa. También podés pegar el código a mano en el verificador de la home.
 
-1. **En la home** (`/`): bajá hasta la sección **«Verificá una botella»**,
-   tocá *Escanear con cámara* y apuntá a cualquier QR de `demo-fabrica/`
-   (o pegá el código a mano, p. ej. `VT-Yhgj-mihpVC7qg`).
-2. **Directo por URL**: `/v/VT-Yhgj-mihpVC7qg` es el retrato de la botella 1
-   con su recorrido declarado y las confirmaciones de cada actor;
-   `/l/L-2026-0001` es la ficha pública completa del lote (e-label UE,
-   orígenes, documentos, evidencia testnet verificable en vivo).
-
-Los QR impresos en PNG y la hoja de etiquetas en PDF están en
-[`demo-fabrica/`](demo-fabrica/LEEME.md) — imprimirlos o mostrarlos en
-pantalla alcanza para probar el escáner.
+Los QR impresos en PNG y la hoja de etiquetas en PDF de cada lote se generan
+en `demo-fabrica/` al sembrar la demo.
 
 **Tutoriales en video** — la botella escaneada y la ficha pública incluyen la
 sección *«Cómo funciona VinoTrack»* con dos videos grabados sobre esta misma
@@ -54,13 +59,14 @@ demo: cómo registrar un lote y cómo confirma la cadena de suministro.
 > Todos los datos y documentos de la demo son ficticios; el anclaje en
 > Stellar testnet es real y se puede verificar en stellar.expert.
 
-**Vitrina estática** — la home, la botella de muestra y la ficha del lote
-se ven SIEMPRE, incluso con la base vacía o la siembra a medio hacer: el
-frontend lleva horneada una copia estática de la demo de referencia
-(`frontend/src/lib/vitrina/`) cuya evidencia es real — la prueba Merkle
-recomputa en el navegador y el anclaje vive en la testnet pública de
-Stellar (ledger 5976055). Cuando la instancia siembra su copia viva, los
-datos en vivo reemplazan a la vitrina automáticamente.
+**Vitrina estática** — la home, las botellas de muestra y las fichas se ven
+SIEMPRE, incluso con la base vacía o la siembra a medio hacer: el frontend
+lleva horneada una copia estática de la demo de referencia
+(`frontend/src/lib/vitrina/`, generada con
+`frontend/scripts/export-vitrina.mjs` desde una instancia confirmada) cuya
+evidencia es real — la prueba Merkle recomputa en el navegador y los anclajes
+viven en la testnet pública de Stellar. Cuando la instancia siembra su copia
+viva, los datos en vivo reemplazan a la vitrina automáticamente.
 
 **Siembra automática** — el servidor siembra la demo solo al arrancar si la
 bodega ficticia no existe (`backend/src/services/demo-seed.ts` corre la

@@ -298,7 +298,10 @@ export const appApi = {
       "/herbario",
     ),
   herbarioDemo: () =>
-    req<{ lotId: string; code: string; scanUrl: string; qrDataUrl: string }>(
+    req<{
+      lotId: string; code: string; scanUrl: string; qrDataUrl: string;
+      botellas?: { lotId: string; code: string; scanUrl: string; product: string; recalled: boolean }[];
+    }>(
       "/herbario/demo",
     ),
   lotVerify: (id: string) =>

@@ -10,7 +10,7 @@ import { ReceiptVerify } from "../components/ReceiptVerify";
 import { ChainBadge } from "../components/ChainBadge";
 import { FileteCentral } from "../components/Ornaments";
 import { Tutoriales } from "../components/Tutoriales";
-import { VITRINA_LOT_ID, vitrinaFicha } from "../lib/vitrina";
+import { vitrinaPorLote } from "../lib/vitrina";
 import { formatTimestamp, labelEventKind } from "../lib/labels";
 
 type Estado =
@@ -71,8 +71,9 @@ function FichaLote({ id }: { id: string }) {
         // demo de referencia (ver lib/vitrina). Los datos vivos de la
         // instancia, cuando existen, siempre ganan porque este camino solo
         // se toma cuando la API no conoce el lote.
-        if (id === VITRINA_LOT_ID && e instanceof ApiError && (e.status === 404 || e.status === 0)) {
-          setEstado({ fase: "ok", data: vitrinaFicha as unknown as PublicLot, vitrina: true });
+        const vitrina = vitrinaPorLote(id);
+        if (vitrina && e instanceof ApiError && (e.status === 404 || e.status === 0)) {
+          setEstado({ fase: "ok", data: vitrina.ficha as unknown as PublicLot, vitrina: true });
           return;
         }
         if (e instanceof ApiError && e.status === 404)
