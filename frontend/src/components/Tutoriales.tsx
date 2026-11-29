@@ -21,7 +21,6 @@ const VIDEOS = [
 export function Tutoriales() {
   return (
     <section className="tutoriales" aria-labelledby="t-tutoriales">
-      <p className="tutoriales__kicker">Tutoriales en video</p>
       <h2 id="t-tutoriales">Cómo funciona VinoTrack</h2>
       <div className="tutoriales__grid">
         {VIDEOS.map((v) => (

@@ -34,8 +34,7 @@ export function DemoScan() {
 
   return (
     <section className="demo-scan" aria-labelledby="t-demo-scan">
-      <p className="demo-scan__kicker">Probala con tu celular</p>
-      <h2 id="t-demo-scan">Escaneá esta etiqueta</h2>
+      <h2 id="t-demo-scan">Probala con tu celular</h2>
       <div className="demo-scan__cuerpo">
         <a
           className="demo-scan__qr"
@@ -48,17 +47,20 @@ export function DemoScan() {
         </a>
         <div className="demo-scan__texto">
           <p>
-            Apuntá la cámara del celular al código: abre el retrato de una
+            Apuntá la cámara del celular a la etiqueta: abre el retrato de una
             botella real de la demo — su recorrido declarado paso a paso, las
             confirmaciones de la finca, el transportista, el laboratorio, el
             auditor y el importador, y la evidencia verificable en vivo contra
             la blockchain de Stellar (testnet).
           </p>
-          <p>
-            También podés{" "}
-            <Link to={`/v/${demo.code}`}>abrir la botella acá mismo</Link> o ver{" "}
-            <Link to={`/l/${demo.lotId}`}>la ficha completa del lote</Link>.
-          </p>
+          <div className="demo-scan__acciones">
+            <Link className="btn btn--tinta" to={`/v/${demo.code}`}>
+              Abrir la botella acá mismo
+            </Link>
+            <Link className="btn btn--linea" to={`/l/${demo.lotId}`}>
+              Ver la ficha del lote
+            </Link>
+          </div>
           <p className="demo-scan__nota">
             Bodega y datos ficticios; el anclaje en testnet es real.
           </p>

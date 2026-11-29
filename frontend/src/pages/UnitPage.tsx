@@ -245,13 +245,12 @@ function UnitInner({ code }: { code: string }) {
       <header className="ficha-publica__cab">
         <p className="ficha-publica__kicker">Unidad embotellada · registro {d.registry ?? "local"}</p>
         <h1 className="ficha-publica__titulo">
-          {String(snap?.product ?? lot?.product ?? "Botella")} <em>{code}</em>
+          {String(snap?.product ?? lot?.product ?? "Botella")}
         </h1>
-        {lot && (
-          <p className="ficha-publica__sub">
-            {String(snap?.cultivar ?? lot.cultivar ?? "")} · {lot.formatMl} ml · lote {lot.id}
-          </p>
-        )}
+        <p className="ficha-publica__sub">
+          {lot && <>{String(snap?.cultivar ?? lot.cultivar ?? "")} · {lot.formatMl} ml · lote {lot.id} · </>}
+          unidad <code className="unidad__codigo">{code}</code>
+        </p>
       </header>
 
       {recalled && (
@@ -260,49 +259,68 @@ function UnitInner({ code }: { code: string }) {
         </p>
       )}
 
-      <section className="verificacion" aria-labelledby="t-unit-verif">
-        <h2 className="verificacion__titulo" id="t-unit-verif">Estado de la unidad</h2>
-        {!verifiable ? (
-          <p role="status">
-            <strong>Sin verificación positiva.</strong>{" "}
-            {recalled
-              ? "El lote está retirado — la unidad no puede dar resultado positivo."
-              : (d.note ?? "La unidad no es verificable en el registro local.")}
-          </p>
-        ) : (
-          <>
-            <p>
-              <strong>Unidad {UNIT_STATE_ES[d.unit?.state ?? ""] ?? d.unit?.state ?? "activa"}.</strong>{" "}
-              Escaneos registrados: {d.unit?.scanCount ?? 0}.
-              {d.unit?.firstScanAt ? ` Primera lectura: ${d.unit.firstScanAt}.` : ""}
-            </p>
-            <p>
-              Prueba Merkle recomputada en este navegador:{" "}
-              {proof === "ok" && <strong className="verificacion__ok">coincide con la raíz congelada.</strong>}
-              {proof === "mal" && <strong className="verificacion__mal">NO coincide — posible manipulación.</strong>}
-              {proof === "error" && <span>no se pudo recomputar (datos incompletos).</span>}
-              {proof === "sin-probar" && <span>sin prueba disponible para este lote.</span>}
-            </p>
-          </>
-        )}
-        <p className="verificacion__nota">
-          {chainConfirmed
-            ? "Verificación de la bodega — con registro on-chain en Stellar Testnet (sin certificación externa)."
-            : "Verificación local de la bodega — sin anclaje en Stellar ni certificación externa."}
-          {d.unit?.state === "suspicious" ? " Esta unidad tiene una señal de anomalía: revisala con la bodega." : ""}
+      <section
+        className={`veredicto${verifiable ? " veredicto--ok" : " veredicto--mal"}`}
+        aria-labelledby="t-unit-verif"
+      >
+        <h2 className="veredicto__titulo" id="t-unit-verif">
+          {!verifiable
+            ? "Sin verificación positiva"
+            : proof === "mal"
+              ? "La prueba no coincide"
+              : `Unidad ${UNIT_STATE_ES[d.unit?.state ?? ""] ?? d.unit?.state ?? "activa"}`}
+        </h2>
+        <p className="veredicto__lede">
+          {!verifiable
+            ? recalled
+              ? "El lote está retirado — esta unidad no puede dar resultado positivo."
+              : (d.note ?? "La unidad no es verificable en el registro local.")
+            : proof === "mal"
+              ? "La prueba Merkle recomputada en este navegador NO coincide con la raíz congelada — posible manipulación. No confíes en la botella."
+              : "La botella responde en el registro y su huella recomputada en este navegador coincide con la raíz congelada del lote."}
         </p>
-        {chainConfirmed && (
-          <p className="unidad__chain">
-            {chainHref ? (
-              <a href={chainHref} target="_blank" rel="noopener noreferrer">
-                verificación on-chain en testnet <span aria-hidden="true">↗</span>
-              </a>
-            ) : (
-              <span>verificación on-chain en testnet</span>
-            )}
-            {chain?.ledger != null ? ` · ledger ${chain.ledger}` : ""}
-          </p>
+        {verifiable && proof !== "mal" && (
+          <dl className="veredicto__datos">
+            <div>
+              <dt>Prueba Merkle</dt>
+              <dd>
+                {proof === "ok" && "coincide — recomputada en tu navegador"}
+                {proof === "error" && "no se pudo recomputar (datos incompletos)"}
+                {proof === "sin-probar" && "sin prueba disponible para este lote"}
+              </dd>
+            </div>
+            <div>
+              <dt>Escaneos</dt>
+              <dd>
+                {d.unit?.scanCount ?? 0}
+                {d.unit?.firstScanAt ? ` · primera lectura ${d.unit.firstScanAt}` : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>Anclaje</dt>
+              <dd>
+                {chainConfirmed && chainHref ? (
+                  <a href={chainHref} target="_blank" rel="noopener noreferrer">
+                    Stellar testnet{chain?.ledger != null ? ` · ledger ${chain.ledger}` : ""}{" "}
+                    <span aria-hidden="true">↗</span>
+                  </a>
+                ) : chainConfirmed ? (
+                  <>Stellar testnet{chain?.ledger != null ? ` · ledger ${chain.ledger}` : ""}</>
+                ) : (
+                  "registro local — sin anclaje on-chain"
+                )}
+              </dd>
+            </div>
+          </dl>
         )}
+        <p className="veredicto__pie">
+          {chainConfirmed
+            ? "Verificación de la bodega con registro on-chain en Stellar Testnet — sin certificación externa."
+            : "Verificación local de la bodega — sin anclaje en Stellar ni certificación externa."}
+          {d.unit?.state === "suspicious"
+            ? " Esta unidad tiene una señal de anomalía: revisala con la bodega."
+            : ""}
+        </p>
       </section>
 
       {snap && (
