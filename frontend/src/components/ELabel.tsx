@@ -203,13 +203,13 @@ export function ELabel({ payload }: { payload: ELabelPayload | null | undefined 
 
       {!!payload.ingredients?.length && (
         <div className="elabel__sec">
-          <h4>{t.ingredients}</h4>
+          <h4>
+            {t.ingredients}{" "}
+            <span className="elabel__src">({t.sourceLang}: {srcLang.toUpperCase()})</span>
+          </h4>
           <ul className="elabel__lista" lang={srcLang}>
             {payload.ingredients.map((i) => (
-              <li key={i}>
-                {i}{" "}
-                <span className="elabel__src">({t.sourceLang}: {srcLang.toUpperCase()})</span>
-              </li>
+              <li key={i}>{i}</li>
             ))}
           </ul>
         </div>
@@ -217,10 +217,12 @@ export function ELabel({ payload }: { payload: ELabelPayload | null | undefined 
 
       {!!payload.allergens?.length && (
         <div className="elabel__sec">
-          <h4>{t.allergens}</h4>
-          <p lang={srcLang}>
-            {payload.allergens.join(", ")}{" "}
+          <h4>
+            {t.allergens}{" "}
             <span className="elabel__src">({t.sourceLang}: {srcLang.toUpperCase()})</span>
+          </h4>
+          <p className="elabel__alergenos" lang={srcLang}>
+            {payload.allergens.join(", ")}
           </p>
         </div>
       )}

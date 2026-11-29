@@ -30,7 +30,17 @@ export function extractUnitCode(input: string): string | null {
 
 function ScannerModal({ onCode, onClose }: { onCode: (raw: string) => void; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    closeBtnRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -87,7 +97,7 @@ function ScannerModal({ onCode, onClose }: { onCode: (raw: string) => void; onCl
           <video ref={videoRef} muted playsInline aria-label="video de la cámara" />
         )}
         <p className="scanner-modal__nota">La lectura ocurre en tu dispositivo — no se envía video a ningún servidor.</p>
-        <button type="button" className="btn btn--linea scanner-modal__cerrar" onClick={onClose}>
+        <button ref={closeBtnRef} type="button" className="btn btn--linea scanner-modal__cerrar" onClick={onClose}>
           Cerrar
         </button>
       </div>

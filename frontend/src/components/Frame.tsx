@@ -21,6 +21,9 @@ export function Frame() {
 
   return (
     <div className="libro">
+      <a className="skip-link" href="#contenido">
+        Saltar al contenido
+      </a>
       <header className="masthead">
         <div className="masthead__fila">
           <NavLink to="/" className="marca" aria-label="VinoTrack — Herbario">

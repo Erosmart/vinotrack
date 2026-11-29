@@ -8,6 +8,8 @@ import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
 import { stellarTxExplorerUrl } from "../components/ChainBadge";
 import { VITRINA_CODE, vitrinaUnidad } from "../lib/vitrina";
+import { FileteCentral } from "../components/Ornaments";
+import { formatTimestamp, labelActorRole, labelEventKind } from "../lib/labels";
 
 // vitrina: la botella se renderizó desde el módulo estático horneado en
 // el frontend (lib/vitrina) porque esta instancia no conoce el código —
@@ -19,28 +21,6 @@ type Fase =
   | { fase: "error"; mensaje: string };
 
 const HEX64 = /^[0-9a-f]{64}$/;
-
-const KIND_ES: Record<string, string> = {
-  harvest: "Cosecha",
-  elaboration: "Elaboración",
-  aging: "Crianza",
-  analysis: "Análisis",
-  bottling: "Embotellado",
-  export: "Exportación",
-  import: "Importación",
-  cert: "Sello / certificación",
-  note: "Nota",
-  recall: "Retiro",
-};
-
-const ROLE_ES: Record<string, string> = {
-  winery: "bodega",
-  farm: "finca",
-  supplier: "proveedor",
-  lab: "laboratorio",
-  auditor: "auditoría",
-  importer: "importador",
-};
 
 function bytesToHex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -259,6 +239,11 @@ function UnitInner({ code }: { code: string }) {
   const chainConfirmed = chain?.status === "confirmed" && !recalled;
   const chainHref = chainConfirmed && chain ? stellarTxExplorerUrl(chain) : null;
 
+  const cultivarTxt = String(snap?.cultivar ?? lot?.cultivar ?? "").trim();
+  const lotSubPrefix = lot
+    ? [cultivarTxt, `${lot.formatMl} ml`, `lote ${lot.id}`].filter(Boolean).join(" · ")
+    : "";
+
   return (
     <article className="ficha-publica unidad">
       <header className="ficha-publica__cab">
@@ -267,7 +252,7 @@ function UnitInner({ code }: { code: string }) {
           {String(snap?.product ?? lot?.product ?? "Botella")}
         </h1>
         <p className="ficha-publica__sub">
-          {lot && <>{String(snap?.cultivar ?? lot.cultivar ?? "")} · {lot.formatMl} ml · lote {lot.id} · </>}
+          {lotSubPrefix && <>{lotSubPrefix} · </>}
           unidad <code className="unidad__codigo">{code}</code>
         </p>
         {fase.vitrina && (
@@ -277,6 +262,7 @@ function UnitInner({ code }: { code: string }) {
             se verifican acá mismo.
           </p>
         )}
+        <FileteCentral className="ficha-publica__filete" />
       </header>
 
       {recalled && (
@@ -319,7 +305,7 @@ function UnitInner({ code }: { code: string }) {
               <dt>Escaneos</dt>
               <dd>
                 {d.unit?.scanCount ?? 0}
-                {d.unit?.firstScanAt ? ` · primera lectura ${d.unit.firstScanAt}` : ""}
+                {d.unit?.firstScanAt ? ` · primera lectura ${formatTimestamp(d.unit.firstScanAt)}` : ""}
               </dd>
             </div>
             <div>
@@ -375,11 +361,11 @@ function UnitInner({ code }: { code: string }) {
             {d.timeline.map((ev, i) => (
               <li key={i} className={`trazabilidad__item${ev.revoked ? " trazabilidad__item--revocado" : ""}`}>
                 <p className="trazabilidad__paso">
-                  <strong>{KIND_ES[ev.kind] ?? ev.kind}</strong>
+                  <strong>{labelEventKind(ev.kind)}</strong>
                   {ev.actorName && (
                     <span className="trazabilidad__actor">
                       {" "}· {ev.actorName}
-                      {ev.actorRole ? ` (${ROLE_ES[ev.actorRole] ?? ev.actorRole})` : ""}
+                      {ev.actorRole ? ` (${labelActorRole(ev.actorRole)})` : ""}
                     </span>
                   )}
                   {ev.confirmed && !ev.revoked && (
@@ -390,7 +376,7 @@ function UnitInner({ code }: { code: string }) {
                   {ev.revoked && <span className="trazabilidad__revocado">invalidado</span>}
                 </p>
                 {ev.description && <p className="trazabilidad__desc">{ev.description}</p>}
-                <p className="trazabilidad__fecha">{String(ev.at).replace("T", " ").slice(0, 16)}</p>
+                <p className="trazabilidad__fecha">{formatTimestamp(ev.at)}</p>
               </li>
             ))}
           </ol>
@@ -431,12 +417,18 @@ function UnitInner({ code }: { code: string }) {
             </button>
           </div>
           {scan.fase === "ok" && (
-            <p role="status">
-              {scan.idempotent ? "Lectura ya registrada (idempotente)." : "Lectura registrada."}
-              {scan.anomaly ? ` Señal de anomalía: ${scan.anomaly} — revisar con la bodega.` : ""}
+            <p className="verificacion__resultado" role="status">
+              <span className={scan.anomaly ? "verificacion__mal" : "verificacion__ok"}>
+                {scan.idempotent ? "Lectura ya registrada (idempotente)." : "Lectura registrada."}
+                {scan.anomaly ? ` Señal de anomalía: ${scan.anomaly} — revisar con la bodega.` : ""}
+              </span>
             </p>
           )}
-          {scan.fase === "error" && <p role="alert">No se pudo registrar: {scan.mensaje}</p>}
+          {scan.fase === "error" && (
+            <p className="verificacion__resultado" role="alert">
+              <span className="verificacion__mal">No se pudo registrar: {scan.mensaje}</span>
+            </p>
+          )}
         </section>
       )}
 

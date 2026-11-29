@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { appApi } from "../lib/appApi";
 import { ApiError } from "../lib/api";
+import { FileteCentral } from "../components/Ornaments";
+import { formatTimestamp, labelActorRole, labelEventKind } from "../lib/labels";
 
 type Invite = Awaited<ReturnType<typeof appApi.invitation>>;
 type Fase =
@@ -92,29 +94,32 @@ function InviteInner({ token }: { token: string }) {
     <article className="ficha-publica invitacion">
       <header className="ficha-publica__cab">
         <p className="ficha-publica__kicker">Invitación a evento del registro</p>
-        <h1 className="ficha-publica__titulo">{d.event.kind}</h1>
+        <h1 className="ficha-publica__titulo">{labelEventKind(d.event.kind)}</h1>
         {d.event.description && <p className="ficha-publica__sub">{d.event.description}</p>}
+        <FileteCentral className="ficha-publica__filete" />
       </header>
 
       <section className="ficha-publica__datos">
         <dl className="ficha-datos ficha-datos--publica">
-          <div><dt>Actor invitado</dt><dd>{d.actor.name} ({d.actor.role})</dd></div>
+          <div><dt>Actor invitado</dt><dd>{d.actor.name} ({labelActorRole(d.actor.role)})</dd></div>
           <div><dt>Lote</dt><dd>{d.event.lotRef}</dd></div>
-          <div><dt>Vence</dt><dd>{d.expiresAt}</dd></div>
+          <div><dt>Vence</dt><dd>{formatTimestamp(d.expiresAt)}</dd></div>
         </dl>
       </section>
 
-      {d.acknowledged ? (
-        <p className="verificacion__nota" role="status">
-          Acuse ya registrado para esta invitación.
-        </p>
-      ) : (
-        <button type="button" className="btn btn--linea" onClick={acknowledge} disabled={busy}>
-          {busy ? "Registrando…" : "Registrar acuse de lectura"}
-        </button>
-      )}
+      <div className="invitacion__acciones">
+        {d.acknowledged ? (
+          <p className="verificacion__ok" role="status">
+            <strong>Acuse ya registrado</strong> para esta invitación.
+          </p>
+        ) : (
+          <button type="button" className="btn btn--tinta" onClick={acknowledge} disabled={busy}>
+            {busy ? "Registrando…" : "Registrar acuse de lectura"}
+          </button>
+        )}
+        <p className="verificacion__nota">{d.notice}</p>
+      </div>
 
-      <p className="verificacion__nota">{d.notice}</p>
       <p className="ficha-publica__pie"><Link to="/">Volver al Herbario</Link></p>
     </article>
   );

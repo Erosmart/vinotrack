@@ -109,11 +109,22 @@ export function Dashboard() {
               ? "Ningún lote coincide con el filtro."
               : "El cuaderno está vacío. Crea el primer lote."}
           </p>
-          {!q && estado === "todos" ? (
+          {q || estado !== "todos" ? (
+            <button
+              type="button"
+              className="btn btn--linea"
+              onClick={() => {
+                setQ("");
+                setEstado("todos");
+              }}
+            >
+              Limpiar filtros
+            </button>
+          ) : (
             <Link className="btn btn--linea" to="/lots/new">
               Nuevo lote
             </Link>
-          ) : null}
+          )}
         </div>
       ) : (
         <div className="cuaderno__tabla-caja">

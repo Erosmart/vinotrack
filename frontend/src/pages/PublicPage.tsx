@@ -7,9 +7,11 @@ import type { PublicLot } from "../lib/types";
 import { PlateFigure } from "../components/Plate";
 import { ELabel } from "../components/ELabel";
 import { ReceiptVerify } from "../components/ReceiptVerify";
+import { ChainBadge } from "../components/ChainBadge";
 import { FileteCentral } from "../components/Ornaments";
 import { Tutoriales } from "../components/Tutoriales";
 import { VITRINA_LOT_ID, vitrinaFicha } from "../lib/vitrina";
+import { formatTimestamp, labelEventKind } from "../lib/labels";
 
 type Estado =
   | { fase: "cargando" }
@@ -138,12 +140,14 @@ function FichaLote({ id }: { id: string }) {
 
   const { payload: p, dataHash, registry } = estado.data;
   const recalled = estado.data.recalled === true;
+  const chain = !recalled ? (estado.data.chain ?? null) : null;
   // La ilustración sigue a la CEPA declarada (p.cultivar), no al nombre
   // comercial; sin lámina conocida → bloque neutro, NUNCA Malbec falso.
   const plate = plateForOpt(p.cultivar ?? p.product);
   const elabel = p.elabel;
   // v2 = snapshot de bodega real (VINOTRACK_APP); v1 = fixture demo.
   const declaredReal = p.v === 2;
+  const subParts = [p.winery, p.region, `lote ${p.lot}`].filter(Boolean);
 
   return (
     <article className="ficha-publica">
@@ -160,19 +164,18 @@ function FichaLote({ id }: { id: string }) {
           {p.product} <em>{p.vintage}</em>
         </h1>
         <p className="ficha-publica__sub">
-          {p.winery} · {p.region} · lote {p.lot}
+          {subParts.join(" · ")}
         </p>
+        {chain && (
+          <p className="ficha-publica__chain">
+            <ChainBadge chain={chain} size="lg" />
+          </p>
+        )}
         {estado.vitrina && (
           <p className="vitrina-nota">
             Vitrina estática de la demo — esta instancia aún no sembró su copia
             viva. La huella se recomputa acá mismo y el anclaje en Stellar
-            testnet es real{" "}
-            {typeof estado.data.chain?.explorer === "string" && (
-              <a href={estado.data.chain.explorer} target="_blank" rel="noopener noreferrer">
-                — consultable en el explorer ↗
-              </a>
-            )}
-            .
+            testnet es real y consultable en el badge de arriba.
           </p>
         )}
         <FileteCentral className="ficha-publica__filete" />
@@ -243,17 +246,19 @@ function FichaLote({ id }: { id: string }) {
 
       {/* ---- Origen declarado + línea de tiempo (modo app) ---- */}
       {(p.provenance?.sources?.length || estado.data.timeline?.length) ? (
-        <section className="ficha-publica__datos" aria-label="Origen declarado">
-          <h2 className="panel__h2">Origen declarado</h2>
+        <section className="trazabilidad ficha-origen-sec" aria-labelledby="t-origen">
+          <h2 className="verificacion__titulo" id="t-origen">Origen declarado</h2>
           <p className="verificacion__nota">
             Declarado por la bodega — sin acreditación externa.
           </p>
           {p.provenance?.sources?.length ? (
             <ul className="panel__lista ficha-origen">
               {p.provenance.sources.map((s, i) => (
-                <li key={i}>
-                  <strong>{s.label ?? s.kind ?? "origen"}</strong>{" "}
-                  <span className="panel__nota">· {s.pct ?? "?"}%</span>
+                <li key={i} className="panel__item ficha-origen__item">
+                  <div className="ficha-origen__cab">
+                    <strong>{s.label ?? s.kind ?? "origen"}</strong>
+                    <span className="ficha-origen__pct">{s.pct ?? "?"}%</span>
+                  </div>
                   {!!s.sources?.length && (
                     <ul className="ficha-origen__sub">
                       {(s.sources as { kind?: string; label?: string; pct?: number }[]).map((h, j) => (
@@ -269,13 +274,21 @@ function FichaLote({ id }: { id: string }) {
             </ul>
           ) : null}
           {estado.data.timeline?.length ? (
-            <ul className="panel__lista">
-              {estado.data.timeline.map((t, i) => (
-                <li key={i}>
-                  {t.kind} <span className="panel__nota">· {t.at}{t.revoked ? " · revocado" : ""}{t.description ? ` · ${t.description}` : ""}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <h3 className="ficha-origen__subtitulo">Recorrido declarado</h3>
+              <ol className="trazabilidad__lista">
+                {estado.data.timeline.map((t, i) => (
+                  <li key={i} className={`trazabilidad__item${t.revoked ? " trazabilidad__item--revocado" : ""}`}>
+                    <p className="trazabilidad__paso">
+                      <strong>{labelEventKind(t.kind)}</strong>
+                      {t.revoked && <span className="trazabilidad__revocado">invalidado</span>}
+                    </p>
+                    {t.description && <p className="trazabilidad__desc">{t.description}</p>}
+                    <p className="trazabilidad__fecha">{formatTimestamp(t.at)}</p>
+                  </li>
+                ))}
+              </ol>
+            </>
           ) : null}
         </section>
       ) : null}

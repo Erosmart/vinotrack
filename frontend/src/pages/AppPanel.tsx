@@ -13,6 +13,13 @@ import {
   shortStellarAccount,
   stellarAccountExplorerUrl,
 } from "../components/ChainBadge";
+import {
+  formatTimestamp,
+  labelActorRole,
+  labelActorRoleCap,
+  labelDocType,
+  labelEventKind,
+} from "../lib/labels";
 
 // ===== Panel VINOTRACK_APP: alta de bodega + espacio de trabajo =====
 // Sesión por cookie httpOnly (misma origen). Todo lo privado pasa por
@@ -317,7 +324,14 @@ function SourcesEditor({
           + Agregar fuente
         </button>
         <span className={`panel__suma${valid ? " panel__suma--ok" : ""}`} role="status">
-          Total: {total}%{valid ? "" : " — debe ser 100"}
+          Total: {total}%
+          {valid
+            ? " · listo"
+            : total !== 100
+              ? " — debe sumar 100%"
+              : dup
+                ? " — hay fuentes repetidas"
+                : " — elegí un origen en cada fila"}
         </span>
       </div>
     </fieldset>
@@ -441,7 +455,7 @@ function TabLotes({ g1, chainWrites }: { g1: boolean; chainWrites: boolean }) {
   return (
     <section>
       <h2 className="panel__h2">Lotes de embotellado</h2>
-      <form className="panel__form" onSubmit={crear}>
+      <form className="panel__form panel__form--ancha panel__bloque" onSubmit={crear}>
         <div className="panel__form-row">
           <label>Producto
             <select value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })} required>
@@ -465,11 +479,13 @@ function TabLotes({ g1, chainWrites }: { g1: boolean; chainWrites: boolean }) {
           onChange={setSources}
           emptyLabel="— elegí vino de origen —"
         />
-        <button type="submit" className="btn btn--tinta" disabled={busy || !sourcesValid}>Crear borrador</button>
+        <div className="panel__acciones">
+          <button type="submit" className="btn btn--tinta" disabled={busy || !sourcesValid}>Crear borrador</button>
+        </div>
       </form>
-      {msg && <p role="status">{msg}</p>}
+      {msg && <p className="panel__aviso" role="status">{msg}</p>}
       {(lotes.error || wines.error || products.error) && (
-        <p role="alert">{lotes.error ?? wines.error ?? products.error}</p>
+        <p className="aviso aviso--error" role="alert">{lotes.error ?? wines.error ?? products.error}</p>
       )}
       {!products.items?.length && <p className="panel__nota">Sin SKUs todavía — cargalos en la pestaña Catálogo.</p>}
       {!wines.items?.length && <p className="panel__nota">Sin vinos de origen — armá la cadena en Orígenes.</p>}
@@ -646,7 +662,7 @@ function LotManager({
           <ChainBadge chain={effectiveChain} size="lg" />
         </div>
       )}
-      {msg && <p role="status">{msg}</p>}
+      {msg && <p className="panel__aviso" role="status">{msg}</p>}
       <div className="panel__acciones">
         {canCodes && (
           <button type="button" className="btn btn--linea" disabled={busy}
@@ -694,16 +710,23 @@ function LotManager({
             </button>
           </>
         )}
-        {canRecall && (
-          <span className="panel__inline">
-            <input placeholder="motivo de retirada" value={reason} onChange={(e) => setReason(e.target.value)} />
-            <button type="button" className="btn btn--linea" disabled={busy || !reason.trim()}
-              onClick={() => run(() => appApi.recallLot(lot.id, reason.trim()), "Lote retirado — las fichas públicas avisan.")}>
-              Retirar lote
-            </button>
-          </span>
-        )}
       </div>
+
+      {canRecall && (
+        <div className="panel__peligro">
+          <input
+            className="panel__input"
+            placeholder="motivo de retirada"
+            aria-label="Motivo de retirada del lote"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <button type="button" className="btn btn--linea panel__btn-peligro" disabled={busy || !reason.trim()}
+            onClick={() => run(() => appApi.recallLot(lot.id, reason.trim()), "Lote retirado — las fichas públicas avisan.")}>
+            Retirar lote
+          </button>
+        </div>
+      )}
 
       {confirmClose && (
         <div className="panel__confirm" role="alertdialog" aria-label="Confirmar cierre">
@@ -712,13 +735,13 @@ function LotManager({
             el snapshot, la huella y la raíz Merkle; las unidades que sobren se
             anulan y esta acción no se puede deshacer.
           </p>
-          <label>
+          <label className="panel__confirm-campo">
             Botellas reales
             <input type="number" min={1} max={lot.plannedQty} value={actualQty}
               onChange={(e) => setActualQty(Number(e.target.value))} />
           </label>
           <div className="panel__acciones">
-            <button type="button" className="btn btn--tinta" disabled={busy}
+            <button type="button" className="btn btn--granate" disabled={busy}
               onClick={() => run(() => appApi.closeLot(lot.id, actualQty), "Lote cerrado y congelado.")
                 .finally(() => setConfirmClose(false))}>
               Confirmar cierre
@@ -790,7 +813,7 @@ function LotManager({
               envía desde aquí.
             </p>
           )}
-          {receiptMsg && <p role="status">{receiptMsg}</p>}
+          {receiptMsg && <p className="panel__aviso" role="status">{receiptMsg}</p>}
         </div>
       )}
     </div>
@@ -869,19 +892,21 @@ function TabCatalogo() {
     <section>
       <h2 className="panel__h2">Actores y SKUs</h2>
       <div className="panel__grid2">
-        <form className="panel__form" onSubmit={crearActor}>
+        <form className="panel__form panel__bloque" onSubmit={crearActor}>
           <h3>Nuevo actor (finca, proveedor, laboratorio…)</h3>
           <label>Nombre<input value={aForm.name} onChange={(e) => setAForm({ ...aForm, name: e.target.value })} required maxLength={160} /></label>
           <label>Rol
             <select value={aForm.role} onChange={(e) => setAForm({ ...aForm, role: e.target.value })}>
-              {["farm", "supplier", "lab", "auditor", "importer"].map((r) => <option key={r} value={r}>{r}</option>)}
+              {["farm", "supplier", "lab", "auditor", "importer"].map((r) => (
+                <option key={r} value={r}>{labelActorRoleCap(r)}</option>
+              ))}
             </select>
           </label>
           <label>Ubicación<input value={aForm.location} onChange={(e) => setAForm({ ...aForm, location: e.target.value })} maxLength={160} /></label>
           <button type="submit" className="btn btn--tinta" disabled={busy}>Registrar</button>
         </form>
 
-        <form className="panel__form" onSubmit={crearProducto}>
+        <form className="panel__form panel__bloque" onSubmit={crearProducto}>
           <h3>Nuevo producto (SKU embotellado)</h3>
           <label>Nombre<input value={pForm.name} onChange={(e) => setPForm({ ...pForm, name: e.target.value })} required maxLength={160} /></label>
           <label>Cepa
@@ -919,32 +944,31 @@ function TabCatalogo() {
           <button type="submit" className="btn btn--tinta" disabled={busy || !nutriValid}>Crear SKU</button>
         </form>
       </div>
-      {msg && <p role="status">{msg}</p>}
+      {msg && <p className="panel__aviso" role="status">{msg}</p>}
       {(actors.error || products.error || cepas.error) && (
-        <p role="alert">{actors.error ?? products.error ?? cepas.error}</p>
+        <p className="aviso aviso--error" role="alert">{actors.error ?? products.error ?? cepas.error}</p>
       )}
 
       <h3 className="panel__h3">Actores registrados</h3>
       <ul className="panel__lista">
         {(actors.items ?? []).map((a) => (
-          <li key={a.id}>
-            {a.name}{" "}
-            <span className="panel__nota">
-              · {a.role}{a.location ? ` · ${a.location}` : ""}
+          <li key={a.id} className="panel__item panel__item--fila">
+            <span>
+              <strong>{a.name}</strong>{" "}
+              <span className="panel__nota">
+                · {labelActorRole(a.role)}{a.location ? ` · ${a.location}` : ""}
+              </span>
             </span>
             {a.stellarAccount && (
-              <>
-                {" "}
-                <a
-                  className="stellar-link"
-                  href={stellarAccountExplorerUrl(a.stellarAccount)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={a.stellarAccount}
-                >
-                  <code>{shortStellarAccount(a.stellarAccount)}</code> <span aria-hidden="true">↗</span>
-                </a>
-              </>
+              <a
+                className="stellar-link"
+                href={stellarAccountExplorerUrl(a.stellarAccount)}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={a.stellarAccount}
+              >
+                <code>{shortStellarAccount(a.stellarAccount)}</code> <span aria-hidden="true">↗</span>
+              </a>
             )}
           </li>
         ))}
@@ -955,7 +979,12 @@ function TabCatalogo() {
       <h3 className="panel__h3">Productos</h3>
       <ul className="panel__lista">
         {(products.items ?? []).map((p) => (
-          <li key={p.id}>{p.name} <span className="panel__nota">· {p.cultivar ?? "sin cepa"} · {p.formatMl} ml{p.region ? ` · ${p.region}` : ""}</span></li>
+          <li key={p.id} className="panel__item panel__item--fila">
+            <span>
+              <strong>{p.name}</strong>{" "}
+              <span className="panel__nota">· {p.cultivar ?? "sin cepa"} · {p.formatMl} ml{p.region ? ` · ${p.region}` : ""}</span>
+            </span>
+          </li>
         ))}
         {products.items?.length === 0 && <li className="panel__vacio">Ninguno todavía.</li>}
       </ul>
@@ -1025,7 +1054,7 @@ function TabOrigenes() {
         sumar 100; las fuentes ajenas se rechazan en el servidor.
       </p>
       <div className="panel__grid2">
-        <form className="panel__form" onSubmit={crearCosecha}>
+        <form className="panel__form panel__bloque" onSubmit={crearCosecha}>
           <h3>Cosecha</h3>
           <label>Finca/actor
             <select value={hForm.farmId} onChange={(e) => setHForm({ ...hForm, farmId: e.target.value })} required>
@@ -1045,7 +1074,7 @@ function TabOrigenes() {
           <button type="submit" className="btn btn--tinta" disabled={busy}>Registrar cosecha</button>
         </form>
 
-        <form className="panel__form" onSubmit={crearVino}>
+        <form className="panel__form panel__bloque" onSubmit={crearVino}>
           <h3>Vino de origen (granel)</h3>
           <label>Recipiente<input value={wVessel} onChange={(e) => setWVessel(e.target.value)} required maxLength={80} placeholder="Tanque 3" /></label>
           <label>Volumen en litros (opcional — activa el control de balance)
@@ -1063,26 +1092,36 @@ function TabOrigenes() {
           <button type="submit" className="btn btn--tinta" disabled={busy || !wSourcesValid}>Registrar vino</button>
         </form>
       </div>
-      {msg && <p role="status">{msg}</p>}
+      {msg && <p className="panel__aviso" role="status">{msg}</p>}
       {(harvests.error || wines.error || actors.error || cepas.error) && (
-        <p role="alert">{harvests.error ?? wines.error ?? actors.error ?? cepas.error}</p>
+        <p className="aviso aviso--error" role="alert">{harvests.error ?? wines.error ?? actors.error ?? cepas.error}</p>
       )}
 
       <h3 className="panel__h3">Cosechas</h3>
       <ul className="panel__lista">
-        {(harvests.items ?? []).map((h) => <li key={h.id}>{h.id} · {h.kg} kg{h.brix ? ` · ${h.brix}°Brix` : ""} <span className="panel__nota">· {h.deliveredOn}</span></li>)}
+        {(harvests.items ?? []).map((h) => (
+          <li key={h.id} className="panel__item panel__item--fila">
+            <span>
+              <strong>{h.id}</strong> · {h.kg} kg{h.brix ? ` · ${h.brix}°Brix` : ""}{" "}
+              <span className="panel__nota">· {h.deliveredOn}</span>
+            </span>
+          </li>
+        ))}
         {harvests.items?.length === 0 && <li className="panel__vacio">Ninguna.</li>}
       </ul>
       <h3 className="panel__h3">Vinos de origen</h3>
       <ul className="panel__lista">
         {(wines.items ?? []).map((w) => (
-          <li key={w.id}>
-            {w.vessel} <span className="panel__nota">· {w.id} · {w.sources.map((s) => `${s.pct}%`).join("+")}</span>
-            {w.volumeLiters != null && (
-              <span className="panel__nota">
-                {" "}· {w.availableLiters ?? "?"} L disp. de {w.volumeLiters} L
-              </span>
-            )}
+          <li key={w.id} className="panel__item">
+            <div>
+              <strong>{w.vessel}</strong>{" "}
+              <span className="panel__nota">· {w.id} · {w.sources.map((s) => `${s.pct}%`).join("+")}</span>
+              {w.volumeLiters != null && (
+                <span className="panel__nota">
+                  {" "}· {w.availableLiters ?? "?"} L disp. de {w.volumeLiters} L
+                </span>
+              )}
+            </div>
             <WineAnalysis wineId={w.id} />
           </li>
         ))}
@@ -1132,12 +1171,14 @@ function WineAnalysis({ wineId }: { wineId: string }) {
         <label>PDF<input type="file" name="pdf" accept="application/pdf" required /></label>
         <button type="submit" className="btn btn--linea" disabled={busy}>Subir</button>
       </form>
-      {msg && <p role="status">{msg}</p>}
+      {msg && <p className="panel__aviso" role="status">{msg}</p>}
       <ul className="panel__lista">
         {(analyses ?? []).map((a) => (
-          <li key={a.id}>
-            {a.number ?? "sin número"}
-            <span className="panel__nota"> · {a.doc_hash.slice(0, 12)}…{a.issued_at ? ` · emitido ${a.issued_at}` : ""}</span>
+          <li key={a.id} className="panel__item panel__item--fila">
+            <span>
+              <strong>{a.number ?? "sin número"}</strong>
+              <span className="panel__nota"> · {a.doc_hash.slice(0, 12)}…{a.issued_at ? ` · emitido ${a.issued_at}` : ""}</span>
+            </span>
             <a className="btn btn--linea" href={appApi.analysisDownloadUrl(a.id)}>Descargar</a>
           </li>
         ))}
@@ -1240,36 +1281,44 @@ function TabDocumentos() {
   return (
     <section>
       <h2 className="panel__h2">Documentos y eventos del lote</h2>
-      <label className="panel__inline">
+      <label className="panel__selector">
         Lote
         <select value={lotId} onChange={(e) => setLotId(e.target.value)}>
           <option value="">— elegí —</option>
-          {(lotes.items ?? []).map((l) => <option key={l.id} value={l.id}>{l.id} · {l.state}</option>)}
+          {(lotes.items ?? []).map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.id}{l.product ? ` · ${l.product}` : ""} ({LOT_STATE_ES[l.state] ?? l.state})
+            </option>
+          ))}
         </select>
       </label>
-      {msg && <p role="status">{msg}</p>}
+      {msg && <p className="panel__aviso" role="status">{msg}</p>}
       {!lotId && <p className="panel__nota">Elegí un lote para ver sus documentos y eventos.</p>}
 
       {lotId && (
         <div className="panel__grid2">
           <div>
             <h3 className="panel__h3">Documentos privados (PDF, máx. 2 MiB)</h3>
-            <form className="panel__form" onSubmit={subirPdf}>
+            <form className="panel__form panel__bloque" onSubmit={subirPdf}>
               <label>Tipo
                 <select value={docForm.type} onChange={(e) => setDocForm({ ...docForm, type: e.target.value })}>
-                  {["vi1", "lab_analysis", "invoice", "conformity", "ig_cert", "remito"].map((t) => <option key={t} value={t}>{t}</option>)}
+                  {["vi1", "lab_analysis", "invoice", "conformity", "ig_cert", "remito"].map((t) => (
+                    <option key={t} value={t}>{labelDocType(t)}</option>
+                  ))}
                 </select>
               </label>
               <label>Número<input value={docForm.number} onChange={(e) => setDocForm({ ...docForm, number: e.target.value })} maxLength={80} /></label>
               <label>Archivo PDF<input type="file" name="pdf" accept="application/pdf" required /></label>
               <button type="submit" className="btn btn--tinta" disabled={busy}>Subir</button>
             </form>
-            {docsError && <p role="alert">{docsError}</p>}
+            {docsError && <p className="aviso aviso--error" role="alert">{docsError}</p>}
             <ul className="panel__lista">
               {(docsData?.documents ?? []).map((d) => (
-                <li key={d.id}>
-                  {d.type}{d.number ? ` · ${d.number}` : ""}
-                  <span className="panel__nota"> · {d.doc_hash.slice(0, 12)}… · {d.state}</span>
+                <li key={d.id} className="panel__item panel__item--fila">
+                  <span>
+                    <strong>{labelDocType(d.type)}</strong>{d.number ? ` · ${d.number}` : ""}
+                    <span className="panel__nota"> · {d.doc_hash.slice(0, 12)}… · {d.state}</span>
+                  </span>
                   <a className="btn btn--linea" href={appApi.docDownloadUrl(d.id)}>Descargar</a>
                 </li>
               ))}
@@ -1280,9 +1329,11 @@ function TabDocumentos() {
                 <h4 className="panel__h4">Análisis de laboratorio vinculados</h4>
                 <ul className="panel__lista">
                   {docsData.wineAnalyses.map((a) => (
-                    <li key={a.id}>
-                      {a.number ?? "sin número"}
-                      <span className="panel__nota"> · {a.source.label} · {a.docHash.slice(0, 12)}…</span>
+                    <li key={a.id} className="panel__item panel__item--fila">
+                      <span>
+                        <strong>{a.number ?? "sin número"}</strong>
+                        <span className="panel__nota"> · {a.source.label} · {a.docHash.slice(0, 12)}…</span>
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -1292,10 +1343,12 @@ function TabDocumentos() {
 
           <div>
             <h3 className="panel__h3">Eventos declarados</h3>
-            <form className="panel__form" onSubmit={crearEvento}>
+            <form className="panel__form panel__bloque" onSubmit={crearEvento}>
               <label>Tipo
                 <select value={evForm.kind} onChange={(e) => setEvForm({ ...evForm, kind: e.target.value })}>
-                  {["harvest", "elaboration", "aging", "analysis", "bottling", "export", "import", "cert", "recall", "note"].map((k) => <option key={k} value={k}>{k}</option>)}
+                  {["harvest", "elaboration", "aging", "analysis", "bottling", "export", "import", "cert", "recall", "note"].map((k) => (
+                    <option key={k} value={k}>{labelEventKind(k)}</option>
+                  ))}
                 </select>
               </label>
               <label>Descripción<input value={evForm.description} onChange={(e) => setEvForm({ ...evForm, description: e.target.value })} required maxLength={500} /></label>
@@ -1307,43 +1360,58 @@ function TabDocumentos() {
               </label>
               <button type="submit" className="btn btn--tinta" disabled={busy}>Declarar evento</button>
             </form>
-            {eventsError && <p role="alert">{eventsError}</p>}
+            {eventsError && <p className="aviso aviso--error" role="alert">{eventsError}</p>}
             <ul className="panel__lista">
               {(events ?? []).map((ev) => (
-                <li key={ev.id}>
-                  {ev.kind} · {ev.payload?.description ?? ""}
-                  <span className="panel__nota"> · nivel {ev.level} · {ev.createdAt}{ev.actor ? ` · ${ev.actor.name}` : ""}{ev.revoked ? " · REVOCADO" : ""}</span>
-                  {!ev.revoked && (
-                    <span className="panel__acciones">
-                      <select
-                        value={inviteActor[ev.id] ?? ""}
-                        onChange={(e) => setInviteActor({ ...inviteActor, [ev.id]: e.target.value })}
-                        aria-label={`Actor a invitar para ${ev.kind}`}
-                      >
-                        <option value="">— actor a invitar —</option>
-                        {(actors.items ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                      </select>
-                      <button type="button" className="btn btn--linea" disabled={busy}
-                        onClick={() => invitar(ev.id)}>
-                        Generar invitación
-                      </button>
-                      <input
-                        placeholder="motivo de revocación" value={revokeReason[ev.id] ?? ""}
-                        onChange={(e) => setRevokeReason({ ...revokeReason, [ev.id]: e.target.value })}
-                      />
-                      <button type="button" className="btn btn--linea" disabled={busy || !(revokeReason[ev.id] ?? "").trim()}
-                        onClick={async () => {
-                          setBusy(true); setMsg(null);
-                          try {
-                            await appApi.revokeEvent(ev.id, (revokeReason[ev.id] ?? "").trim());
-                            setMsg("Evento revocado — el historial se conserva.");
-                            cargar();
-                          } catch (err) { setMsg(err instanceof ApiError ? err.message : "error"); }
-                          finally { setBusy(false); }
-                        }}>
-                        Revocar
-                      </button>
+                <li key={ev.id} className="panel__item">
+                  <div>
+                    <strong>{labelEventKind(ev.kind)}</strong>
+                    {ev.payload?.description ? ` · ${ev.payload.description}` : ""}
+                    <span className="panel__nota">
+                      {" "}· nivel {ev.level} · {formatTimestamp(ev.createdAt)}
+                      {ev.actor ? ` · ${ev.actor.name}` : ""}
+                      {ev.revoked ? " · REVOCADO" : ""}
                     </span>
+                  </div>
+                  {!ev.revoked && (
+                    <div className="panel__ev-controles">
+                      <div className="panel__ev-fila">
+                        <select
+                          className="panel__input"
+                          value={inviteActor[ev.id] ?? ""}
+                          onChange={(e) => setInviteActor({ ...inviteActor, [ev.id]: e.target.value })}
+                          aria-label={`Actor a invitar para ${ev.kind}`}
+                        >
+                          <option value="">— actor a invitar —</option>
+                          {(actors.items ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        </select>
+                        <button type="button" className="btn btn--linea" disabled={busy}
+                          onClick={() => invitar(ev.id)}>
+                          Generar invitación
+                        </button>
+                      </div>
+                      <div className="panel__ev-fila">
+                        <input
+                          className="panel__input"
+                          placeholder="motivo de revocación"
+                          aria-label={`Motivo de revocación para ${labelEventKind(ev.kind)}`}
+                          value={revokeReason[ev.id] ?? ""}
+                          onChange={(e) => setRevokeReason({ ...revokeReason, [ev.id]: e.target.value })}
+                        />
+                        <button type="button" className="btn btn--linea panel__btn-peligro" disabled={busy || !(revokeReason[ev.id] ?? "").trim()}
+                          onClick={async () => {
+                            setBusy(true); setMsg(null);
+                            try {
+                              await appApi.revokeEvent(ev.id, (revokeReason[ev.id] ?? "").trim());
+                              setMsg("Evento revocado — el historial se conserva.");
+                              cargar();
+                            } catch (err) { setMsg(err instanceof ApiError ? err.message : "error"); }
+                            finally { setBusy(false); }
+                          }}>
+                          Revocar
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </li>
               ))}
@@ -1354,7 +1422,7 @@ function TabDocumentos() {
               <div className="panel__invite">
                 <p>
                   Invitación para <strong>{invite.actorName}</strong> — un solo
-                  uso, vence {invite.expiresAt}.
+                  uso, vence {formatTimestamp(invite.expiresAt)}.
                 </p>
                 <p className="panel__handoff">
                   {window.location.origin}/attest/{invite.token}
@@ -1392,40 +1460,41 @@ function TabCuenta({
     <section>
       <h2 className="panel__h2">Perfil y cuenta de la bodega</h2>
 
-      <div className="panel__card">
-        <h3>Identidad Stellar</h3>
-        {stellarAccount ? (
-          <>
-            <div className="panel__cuenta-fila">
-              <code title={stellarAccount}>{shortStellarAccount(stellarAccount)}</code>
-              <a
-                className="stellar-link"
-                href={stellarAccountExplorerUrl(stellarAccount)}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Ver cuenta en Stellar Expert <span aria-hidden="true">↗</span>
-              </a>
-            </div>
-            <p className="panel__nota">
-              Cuenta Stellar custodiada — las escrituras de trazabilidad se anclan
-              en testnet con esta identidad.
-            </p>
-            {chainWrites && (
+      <div className="panel__cards">
+        <div className="panel__card">
+          <h3>Identidad Stellar</h3>
+          {stellarAccount ? (
+            <>
+              <div className="panel__cuenta-fila">
+                <code title={stellarAccount}>{shortStellarAccount(stellarAccount)}</code>
+                <a
+                  className="stellar-link"
+                  href={stellarAccountExplorerUrl(stellarAccount)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Ver cuenta en Stellar Expert <span aria-hidden="true">↗</span>
+                </a>
+              </div>
               <p className="panel__nota">
-                Estado del nodo: anclaje automático en Stellar Testnet activo.
+                Cuenta Stellar custodiada — las escrituras de trazabilidad se anclan
+                en testnet con esta identidad.
               </p>
-            )}
-          </>
-        ) : (
-          <p className="panel__nota">
-            Esta bodega todavía no tiene una cuenta Stellar custodiada asignada.
-          </p>
-        )}
-      </div>
+              {chainWrites && (
+                <p className="panel__nota">
+                  Estado del nodo: anclaje automático en Stellar Testnet activo.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="panel__nota">
+              Esta bodega todavía no tiene una cuenta Stellar custodiada asignada.
+            </p>
+          )}
+        </div>
 
-      <div className="panel__card" style={{ marginTop: "1rem" }}>
-        <h3>Datos de la bodega</h3>
+        <div className="panel__card">
+          <h3>Datos de la bodega</h3>
         <dl className="panel__cuenta-dl">
           <div>
             <dt>Razón social</dt>
@@ -1455,6 +1524,7 @@ function TabCuenta({
             <dd><code>{sesion.winery.id}</code></dd>
           </div>
         </dl>
+        </div>
       </div>
     </section>
   );
