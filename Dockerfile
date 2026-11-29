@@ -25,6 +25,9 @@ COPY --from=api /build/backend/package.json ./
 COPY --from=api /build/backend/node_modules ./node_modules
 COPY --from=api /build/backend/dist ./dist
 COPY --from=web /build/frontend/dist ./web
+# la fabrica de demo se copia tal cual (no es TS compilado): el servidor la
+# corre contra su propia API loopback al arrancar para sembrar la demo.
+COPY backend/scripts/fabrica-demo.mjs ./scripts/fabrica-demo.mjs
 RUN mkdir -p /data && chown node:node /data
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x ./docker-entrypoint.sh

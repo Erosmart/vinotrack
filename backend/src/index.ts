@@ -34,6 +34,9 @@ if (process.env.VINOTRACK_APP === "1") {
   startChainWorker();
 }
 
-app.listen(port, host, () =>
-  console.log(`vinotrack-backend listening on http://${host}:${port}`),
-);
+app.listen(port, host, () => {
+  console.log(`vinotrack-backend listening on http://${host}:${port}`);
+  // semilla de la demo (no-op si ya existe o DEMO_SEED=0): corre en segundo
+  // plano contra la API loopback una vez que el socket ya está escuchando.
+  void import("./services/demo-seed.js").then((m) => m.maybeSeedDemo(port));
+});

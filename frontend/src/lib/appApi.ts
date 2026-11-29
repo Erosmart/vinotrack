@@ -297,6 +297,10 @@ export const appApi = {
     req<{ id: string; product: string; cultivar: string | null; vintage: number | null; bottles: number | null; bottledOn: string | null; state: string; recalled: boolean }[]>(
       "/herbario",
     ),
+  herbarioDemo: () =>
+    req<{ lotId: string; code: string; scanUrl: string; qrDataUrl: string }>(
+      "/herbario/demo",
+    ),
   lotVerify: (id: string) =>
     req<{
       lot: string; state: string; recalled: boolean;

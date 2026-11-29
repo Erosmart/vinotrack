@@ -7,6 +7,7 @@ import type { LotRow } from "../lib/types";
 import { PlateFigure } from "../components/Plate";
 import { FileteCentral, Zarcillo } from "../components/Ornaments";
 import { QrVerify } from "../components/QrVerify";
+import { DemoScan } from "../components/DemoScan";
 
 const ESTADO_TXT: Record<string, string> = {
   draft: "borrador",
@@ -216,6 +217,8 @@ export function Home({ mode = "demo" }: { mode?: "demo" | "app" }) {
       {/* ---- verificación de una botella por QR/código — solo en modo app,
           donde existen unidades serializadas reales que verificar ---- */}
       {isApp && <QrVerify />}
+
+      {isApp && <DemoScan />}
     </div>
   );
 }

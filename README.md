@@ -54,6 +54,14 @@ demo: cómo registrar un lote y cómo confirma la cadena de suministro.
 > Todos los datos y documentos de la demo son ficticios; el anclaje en
 > Stellar testnet es real y se puede verificar en stellar.expert.
 
+**Siembra automática** — el servidor siembra la demo solo al arrancar si la
+bodega ficticia no existe (`backend/src/services/demo-seed.ts` corre la
+fábrica contra su propia API — nada está hardcodeado, todo verifica de
+verdad). Es idempotente: con el volumen persistente no vuelve a sembrar.
+Para desactivarla: variable de entorno `DEMO_SEED=0`. Requiere
+`REGISTRATION_KEY` configurada (la fábrica la usa para el alta de la bodega)
+y `STELLAR_G1_CONTRACT_ID` + `PILOT_ADMIN_SECRET` para el anclaje on-chain.
+
 ## Estructura
 
 ```

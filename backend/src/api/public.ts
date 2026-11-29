@@ -1,7 +1,9 @@
 import { Router } from "express";
+import QRCode from "qrcode";
 import { db } from "../db.js";
 import { payloadHash } from "../services/hash.js";
 import { chainWriteStatus } from "../services/chain.js";
+import { unitUrl } from "../services/qr.js";
 import { ELABEL_I18N } from "./helpers.js";
 
 // ===== Ficha pública del lote (VINOTRACK_APP) =====
@@ -31,6 +33,42 @@ publicRouter.get("/herbario", (_req, res) => {
       recalled: r.state === "recalled",
     })),
   );
+});
+
+// Botella de muestra de la bodega DEMO (Finca Los Andes, ficticia) para la
+// home pública: el visitante escanea el QR con el celular y cae en /v/:code
+// real. Solo expone unidades de la bodega de demostración — jamás botellas
+// de bodegas reales. 404 si la demo no está sembrada.
+publicRouter.get("/herbario/demo", async (_req, res) => {
+  const demoWinery = db
+    .prepare(`SELECT winery_id FROM operator WHERE email = ?`)
+    .get("demo@fincalosandes.test") as { winery_id: string } | undefined;
+  if (!demoWinery) return res.status(404).json({ error: "sin demo sembrada" });
+  const lot = db
+    .prepare(
+      `SELECT b.id FROM bottling_lot b
+       JOIN product p ON p.id = b.product_id
+       WHERE p.winery_id = ? AND b.published = 1
+       ORDER BY b.bottled_at DESC, b.id DESC LIMIT 1`,
+    )
+    .get(demoWinery.winery_id) as { id: string } | undefined;
+  if (!lot) return res.status(404).json({ error: "la demo aún no publicó su lote" });
+  const unit = db
+    .prepare(
+      `SELECT code FROM unit
+       WHERE bottling_lot_id = ? AND state != 'voided'
+       ORDER BY serial LIMIT 1`,
+    )
+    .get(lot.id) as { code: string } | undefined;
+  if (!unit) return res.status(404).json({ error: "la demo no tiene botellas activas" });
+  const scanUrl = unitUrl(unit.code);
+  const qrDataUrl = await QRCode.toDataURL(scanUrl, {
+    errorCorrectionLevel: "M",
+    margin: 2,
+    width: 512,
+    color: { dark: "#30271f", light: "#f5eedd" },
+  });
+  res.json({ lotId: lot.id, code: unit.code, scanUrl, qrDataUrl });
 });
 
 publicRouter.get("/l/:id", (req, res) => {
