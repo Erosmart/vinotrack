@@ -74,9 +74,18 @@ export async function createApp() {
   app.get("/api/mode", (_req, res) => {
     const body: Record<string, unknown> = { mode: appMode ? "app" : demo ? "demo" : "none" };
     if (appMode) {
-      void Promise.all([import("./services/g1.js"), import("./services/chain.js")]).then(
-        ([{ g1Configured }, { chainWritesEnabled }]) => {
-          res.json({ ...body, g1Configured: g1Configured(), chainWrites: chainWritesEnabled() });
+      void Promise.all([
+        import("./services/g1.js"),
+        import("./services/chain.js"),
+        import("./services/wallet.js"),
+      ]).then(
+        ([{ g1Configured }, { chainWritesEnabled }, { walletKeyConfigured }]) => {
+          res.json({
+            ...body,
+            g1Configured: g1Configured(),
+            chainWrites: chainWritesEnabled(),
+            walletCustody: walletKeyConfigured(),
+          });
         },
       );
       return;

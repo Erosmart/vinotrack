@@ -18,9 +18,22 @@ import { db } from "../db.js";
 
 const DEV_MASTER = "00".repeat(32); // solo desarrollo local — jamás producción
 
-export function masterKey(): Buffer {
+function rawMasterKeyHex(): string | undefined {
   const hex = process.env.VINOTRACK_WALLET_KEY?.trim();
-  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) return Buffer.from(hex, "hex");
+  return hex && /^[0-9a-fA-F]{64}$/.test(hex) ? hex : undefined;
+}
+
+// ¿La custodia de wallets está operativa? En producción exige la clave
+// maestra; en desarrollo alcanza la clave fija de descarte. Es el chequeo
+// que adelanta el diagnóstico de arranque — sin exponer la clave misma.
+export function walletKeyConfigured(): boolean {
+  if (rawMasterKeyHex()) return true;
+  return process.env.NODE_ENV !== "production";
+}
+
+export function masterKey(): Buffer {
+  const hex = rawMasterKeyHex();
+  if (hex) return Buffer.from(hex, "hex");
   if (process.env.NODE_ENV === "production") {
     throw new Error(
       "VINOTRACK_WALLET_KEY requerida en producción (32 bytes en hex). " +

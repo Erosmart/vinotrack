@@ -36,6 +36,19 @@ if (process.env.VINOTRACK_APP === "1") {
 
 app.listen(port, host, () => {
   console.log(`vinotrack-backend listening on http://${host}:${port}`);
+  // diagnóstico operativo adelantado: sin clave maestra en producción el
+  // alta de bodegas (incluida la siembra demo) falla recién en el primer
+  // signup con un 500 opaco — mejor avisar fuerte desde el arranque.
+  if (process.env.VINOTRACK_APP === "1") {
+    void import("./services/wallet.js").then(({ walletKeyConfigured }) => {
+      if (!walletKeyConfigured()) {
+        console.error(
+          "⚠ VINOTRACK_WALLET_KEY ausente o inválida en producción — el registro " +
+            "de bodegas y la siembra demo van a fallar hasta configurarla (32 bytes en hex).",
+        );
+      }
+    });
+  }
   // semilla de la demo (no-op si ya existe o DEMO_SEED=0): corre en segundo
   // plano contra la API loopback una vez que el socket ya está escuchando.
   void import("./services/demo-seed.js").then((m) => m.maybeSeedDemo(port));
