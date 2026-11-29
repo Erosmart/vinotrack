@@ -1,3 +1,5 @@
+import type { ChainStatus } from "./appApi";
+
 // Tipos compartidos del Herbario demo — espejo del API /api (backend G2).
 export type Cultivar = "Malbec" | "Chardonnay";
 export type LotState = "draft" | "closed" | "published";
@@ -56,6 +58,7 @@ export interface PublicLot {
   // true solo si el lote tiene evidencia G1 registrada — habilita el
   // botón "Verificar en Stellar Testnet" (lectura fresca cada vez).
   hasReceipt?: boolean;
+  chain?: ChainStatus | null;
   timeline?: {
     kind: string; level: number; declaredBy: string;
     description: string | null; revoked: boolean; at: string;

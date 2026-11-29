@@ -46,7 +46,7 @@ export function Home({ mode = "demo" }: { mode?: "demo" | "app" }) {
               id: r.id,
               title: r.product,
               plateKey: r.cultivar,
-              datos: `${r.id} · ${r.vintage ?? "s/a"} · ${r.bottledOn ?? ""}`,
+              datos: [r.id, r.vintage ?? "s/a", r.bottledOn].filter(Boolean).join(" · "),
               estado: r.recalled ? "retirado" : "publicado",
             })),
           ),
@@ -159,11 +159,19 @@ export function Home({ mode = "demo" }: { mode?: "demo" | "app" }) {
                 ? "Ninguna lámina coincide con la búsqueda."
                 : "Todavía no hay láminas publicadas en esta edición."}
             </p>
-            {isApp && !q && (
+            {q ? (
+              <button
+                type="button"
+                className="btn btn--linea"
+                onClick={() => setQ("")}
+              >
+                Limpiar búsqueda
+              </button>
+            ) : isApp ? (
               <Link className="btn btn--linea" to="/bodega">
                 Publicar la primera lámina desde tu bodega
               </Link>
-            )}
+            ) : null}
           </div>
         ) : (
           <ul className="indice__lista">
